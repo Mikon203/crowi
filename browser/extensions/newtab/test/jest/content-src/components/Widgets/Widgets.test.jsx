@@ -60,12 +60,21 @@ const LEGACY_WEATHER_FORECAST_STATE = {
 function renderWidgets(state, props = {}) {
   const store = createStore(combineReducers(reducers), state);
   jest.spyOn(store, "dispatch");
-  const { container } = render(
+  const { container, rerender } = render(
     <Provider store={store}>
       <Widgets {...props} />
     </Provider>
   );
-  return { container, store };
+  return {
+    container,
+    store,
+    rerender: nextProps =>
+      rerender(
+        <Provider store={store}>
+          <Widgets {...nextProps} />
+        </Provider>
+      ),
+  };
 }
 
 const PREF_WIDGETS_ENABLED = "widgets.enabled";
@@ -76,7 +85,6 @@ const PREF_WIDGETS_SYSTEM_TIMER_ENABLED = "widgets.system.focusTimer.enabled";
 const PREF_WIDGETS_CLOCKS_ENABLED = "widgets.clocks.enabled";
 const PREF_WIDGETS_PRIVACY_ENABLED = "widgets.privacy.enabled";
 const PREF_WIDGETS_CROSSWORD_ENABLED = "widgets.crossword.enabled";
-const PREF_WIDGETS_STOCKS_ENABLED = "widgets.stocks.enabled";
 const PREF_WIDGETS_RECENT_SEARCHES_ENABLED = "widgets.recentSearches.enabled";
 const PREF_WIDGETS_HOROSCOPES_ENABLED = "widgets.horoscopes.enabled";
 const PREF_WIDGETS_TRAVEL_ENABLED = "widgets.travel.enabled";
@@ -333,14 +341,13 @@ describe("<Widgets> handleHideAllWidgets", () => {
   }
 
   function expectAllWidgetPrefsDisabled(calls) {
-    expect(calls).toHaveLength(12);
+    expect(calls).toHaveLength(11);
     for (const name of [
       PREF_WIDGETS_LISTS_ENABLED,
       PREF_WIDGETS_TIMER_ENABLED,
       PREF_WIDGETS_CLOCKS_ENABLED,
       PREF_WIDGETS_PRIVACY_ENABLED,
       PREF_WIDGETS_CROSSWORD_ENABLED,
-      PREF_WIDGETS_STOCKS_ENABLED,
       PREF_WIDGETS_PICTURE_OF_THE_DAY_ENABLED,
       PREF_WIDGETS_RECENT_SEARCHES_ENABLED,
       PREF_WIDGETS_HOROSCOPES_ENABLED,
@@ -808,6 +815,7 @@ describe("<Widgets> handleToggleMaximize", () => {
       );
 
       expect(openWidgetsPanel).toHaveBeenCalledTimes(1);
+      expect(openWidgetsPanel).toHaveBeenCalledWith("manage_widgets");
     });
 
     it("should render the Add widgets button when at least one widget is not enabled", () => {
@@ -845,6 +853,7 @@ describe("<Widgets> handleToggleMaximize", () => {
       fireEvent.click(container.querySelector(".widgets-add-button"));
 
       expect(openWidgetsPanel).toHaveBeenCalledTimes(1);
+      expect(openWidgetsPanel).toHaveBeenCalledWith("manage_widgets");
     });
 
     it("should match the largest current widget size on the Add widgets button", () => {
@@ -1130,10 +1139,10 @@ function makeNovaWidgetState(widgets, extraPrefs = {}) {
       system: "widgets.system.weather.enabled",
       size: "widgets.weather.size",
     },
-    stocks: {
-      enabled: "widgets.stocks.enabled",
-      system: "widgets.system.stocks.enabled",
-      size: "widgets.stocks.size",
+    privacy: {
+      enabled: "widgets.privacy.enabled",
+      system: "widgets.system.privacy.enabled",
+      size: "widgets.privacy.size",
     },
     clocks: {
       enabled: "widgets.clocks.enabled",
@@ -1237,7 +1246,7 @@ describe("<Widgets> overflow detection", () => {
     const state = makeNovaWidgetState([
       ["lists", "medium"],
       ["focusTimer", "medium"],
-      ["stocks", "medium"],
+      ["privacy", "medium"],
     ]);
     const { container } = renderWidgets(state);
     const section = getSectionContainer(container);
@@ -1249,7 +1258,7 @@ describe("<Widgets> overflow detection", () => {
 
   it("overflow detection is size-agnostic", () => {
     const state = makeNovaWidgetState([
-      ["stocks", "medium"],
+      ["privacy", "medium"],
       ["clocks", "medium"],
       ["lists", "medium"],
       ["focusTimer", "medium"],
@@ -1266,7 +1275,7 @@ describe("<Widgets> overflow detection", () => {
       ["lists", "large"],
       ["focusTimer", "medium"],
       ["weather", "medium"],
-      ["stocks", "medium"],
+      ["privacy", "medium"],
     ]);
     const { container } = renderWidgets(state);
     const section = getSectionContainer(container);
@@ -1357,10 +1366,14 @@ describe("<Widgets> extension widget", () => {
   };
   const EXTENSION_WIDGETS = {
     [EXTENSION_ID]: {
+      id: EXTENSION_ID,
+      extensionID: EXTENSION_ID,
       src: EXTENSION_SRC,
       name: "Tally",
       telemetryName: EXTENSION_ID,
       validSizes: ["medium", "large"],
+      enabled: true,
+      size: "large",
     },
   };
 
@@ -1420,6 +1433,106 @@ describe("<Widgets> extension widget", () => {
     expect(
       container.querySelector('[data-widget-id="extensionWidget"]')
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("<Widgets> generated widget", () => {
+  const GENERATED_ID = "generated@mozilla.org";
+
+  function generatedWidgetState(extraPrefs = {}) {
+    return {
+      ...makeNovaWidgetState([], {
+        "widgets.generated.enabled": true,
+        "widgets.order": GENERATED_ID,
+        ...extraPrefs,
+      }),
+      ExtensionWidgets: {
+        [GENERATED_ID]: {
+          id: GENERATED_ID,
+          extensionID: GENERATED_ID,
+          src: "moz-extension://uuid/widget.html",
+          name: "Tally",
+          validSizes: ["medium", "large"],
+          enabled: true,
+          size: "medium",
+          telemetryName: "generated",
+          generated: true,
+          systemEnabledPref: "widgets.generated.enabled",
+        },
+      },
+    };
+  }
+
+  it("renders in the row at its size", () => {
+    const { container } = renderWidgets(generatedWidgetState());
+    const card = container.querySelector(
+      `moz-widget[widget-id="${GENERATED_ID}"]`
+    );
+    expect(card.getAttribute("size")).toBe("medium");
+  });
+
+  it("hides through WIDGETS_EXTENSIONS_SET", () => {
+    const { container, store } = renderWidgets(generatedWidgetState());
+    fireEvent.click(
+      container.querySelector(
+        'panel-item[data-l10n-id="newtab-widget-section-menu-hide-all"]'
+      )
+    );
+    const actions = actionsFrom(store);
+    expect(actions).toContainEqual(
+      expect.objectContaining({
+        type: at.WIDGETS_EXTENSIONS_SET,
+        data: { id: GENERATED_ID, enabled: false },
+      })
+    );
+    expect(
+      actions.find(action => action.type === at.WIDGETS_HIDE_ALL).data.targets
+    ).toContainEqual({
+      enabledPref: undefined,
+      telemetryName: "generated",
+      active: true,
+    });
+  });
+
+  it("resizes through WIDGETS_EXTENSIONS_SET on maximize", () => {
+    const { container, store } = renderWidgets(
+      generatedWidgetState({
+        "widgets.system.maximized": true,
+        "widgets.maximized": false,
+      })
+    );
+    fireEvent.click(container.querySelector("#toggle-widgets-size-button"));
+    const actions = actionsFrom(store);
+    expect(actions).toContainEqual(
+      expect.objectContaining({
+        type: at.WIDGETS_EXTENSIONS_SET,
+        data: { id: GENERATED_ID, size: "large" },
+      })
+    );
+    expect(
+      actions.find(action => action.type === at.SET_MULTIPLE_PREFS).data.values
+    ).not.toHaveProperty("undefined");
+  });
+
+  it("leaves WidgetManager alone while unavailable", () => {
+    const { container, store } = renderWidgets({
+      ...makeNovaWidgetState([["focusTimer", "medium"]], {
+        "widgets.system.maximized": true,
+        "widgets.maximized": false,
+      }),
+      ExtensionWidgets: generatedWidgetState().ExtensionWidgets,
+    });
+    fireEvent.click(container.querySelector("#toggle-widgets-size-button"));
+    fireEvent.click(
+      container.querySelector(
+        'panel-item[data-l10n-id="newtab-widget-section-menu-hide-all"]'
+      )
+    );
+    expect(
+      actionsFrom(store).filter(
+        action => action.type === at.WIDGETS_EXTENSIONS_SET
+      )
+    ).toEqual([]);
   });
 });
 
@@ -1774,6 +1887,7 @@ describe("<Widgets> manage widgets menu item", () => {
     expect(manageItem).toBeInTheDocument();
     fireEvent.click(manageItem);
     expect(openWidgetsPanel).toHaveBeenCalledTimes(1);
+    expect(openWidgetsPanel).toHaveBeenCalledWith("manage_widgets");
   });
 });
 
@@ -1935,22 +2049,22 @@ describe("<Widgets> maximize toggle size sync", () => {
   });
 });
 
-describe("<Widgets> header controls", () => {
-  // Everything isSideBySideActive gates on beyond the widget prefs
-  // makeNovaWidgetState already sets.
-  const SIDE_BY_SIDE = {
-    "pageLayouts.variant": "side-by-side-content-lead",
-    "feeds.section.topstories": true,
-    "feeds.system.topstories": true,
-    "widgets.system.enabled": true,
-  };
-  // An addable widget left off, so allWidgetsAdded is false and the tile is not
-  // suppressed for that unrelated reason.
-  const ONE_WIDGET_UNADDED = {
-    "widgets.system.clocks.enabled": true,
-    "widgets.clocks.enabled": false,
-  };
+// Everything isSideBySideActive gates on beyond the widget prefs
+// makeNovaWidgetState already sets.
+const SIDE_BY_SIDE = {
+  "pageLayouts.variant": "side-by-side-content-lead",
+  "feeds.section.topstories": true,
+  "feeds.system.topstories": true,
+  "widgets.system.enabled": true,
+};
+// An addable widget left off, so allWidgetsAdded is false and the tile is not
+// suppressed for that unrelated reason.
+const ONE_WIDGET_UNADDED = {
+  "widgets.system.clocks.enabled": true,
+  "widgets.clocks.enabled": false,
+};
 
+describe("<Widgets> header controls", () => {
   it("renders only the placeholder tile in the default full-width layout", () => {
     const { container } = renderWidgets(
       makeNovaWidgetState([["lists", "medium"]], ONE_WIDGET_UNADDED)
@@ -2264,6 +2378,255 @@ describe("<Widgets> auto-minimize layout", () => {
   });
 });
 
+const grid = container => container.querySelector("#widgets-container");
+const slotKeys = container =>
+  [...grid(container).children].map(c => c.dataset.slotKey);
+const setPref = (store, name, value) =>
+  act(() => store.dispatch({ type: at.PREF_CHANGED, data: { name, value } }));
+
+describe("<Widgets> grid slots", () => {
+  const twoWidgetsState = (extraPrefs = {}) =>
+    makeNovaWidgetState(
+      [
+        ["lists", "medium"],
+        ["focusTimer", "medium"],
+      ],
+      {
+        ...ONE_WIDGET_UNADDED,
+        "widgets.order": "focusTimer,lists",
+        ...extraPrefs,
+      }
+    );
+
+  it("puts every widget and the add button in its own slot, in order", () => {
+    const { container } = renderWidgets(twoWidgetsState());
+    expect(slotKeys(container)).toEqual([
+      "focusTimer",
+      "lists",
+      "widgets-add-button",
+    ]);
+  });
+
+  it("has no add button slot in side-by-side", () => {
+    const { container } = renderWidgets(twoWidgetsState(SIDE_BY_SIDE));
+    expect(slotKeys(container)).toEqual(["focusTimer", "lists"]);
+  });
+
+  it("slots only the widgets an explicit list names", () => {
+    const { container } = renderWidgets(twoWidgetsState(), {
+      widgetIds: ["lists"],
+    });
+    expect(slotKeys(container)).toEqual(["lists"]);
+  });
+
+  it("keeps two instances' slots apart", () => {
+    const store = createStore(
+      combineReducers(reducers),
+      makeNovaWidgetState(
+        [
+          ["lists", "medium"],
+          ["focusTimer", "medium"],
+          ["clocks", "medium"],
+        ],
+        { "widgets.order": "focusTimer,lists,clocks" }
+      )
+    );
+    const { container } = render(
+      <Provider store={store}>
+        <Widgets widgetIds={["lists", "focusTimer"]} />
+        <Widgets widgetIds={["clocks"]} />
+      </Provider>
+    );
+    const containers = [...container.querySelectorAll("#widgets-container")];
+    const keysOf = c => [...c.children].map(el => el.dataset.slotKey);
+    const nodes = containers.map(c => [
+      ...c.querySelectorAll("[data-widget-id]"),
+    ]);
+    expect(containers.map(keysOf)).toEqual([
+      ["focusTimer", "lists"],
+      ["clocks"],
+    ]);
+
+    setPref(store, "widgets.order", "lists,focusTimer,clocks");
+
+    expect(containers.map(keysOf)).toEqual([
+      ["lists", "focusTimer"],
+      ["clocks"],
+    ]);
+    containers.forEach((c, i) => {
+      for (const node of nodes[i]) {
+        expect(
+          c.querySelector(`[data-widget-id="${node.dataset.widgetId}"]`)
+        ).toBe(node);
+      }
+    });
+  });
+
+  it("a widgets.order change keeps every widget's DOM node", () => {
+    const { container, store } = renderWidgets(twoWidgetsState());
+    const nodes = [...grid(container).querySelectorAll("[data-widget-id]")];
+    setPref(store, "widgets.order", "lists,focusTimer");
+    expect(slotKeys(container)).toEqual([
+      "lists",
+      "focusTimer",
+      "widgets-add-button",
+    ]);
+    for (const node of nodes) {
+      expect(
+        grid(container).querySelector(
+          `[data-widget-id="${node.dataset.widgetId}"]`
+        )
+      ).toBe(node);
+    }
+  });
+
+  it("survives layout swaps on one mounted instance", () => {
+    const { container, store, rerender } = renderWidgets(twoWidgetsState());
+    const initialKeys = ["focusTimer", "lists", "widgets-add-button"];
+    const expectSlots = keys => {
+      expect(slotKeys(container)).toEqual(keys);
+      expect(grid(container).querySelectorAll("[data-slot-key]")).toHaveLength(
+        grid(container).children.length
+      );
+    };
+    expectSlots(initialKeys);
+    for (const [name, value] of Object.entries(SIDE_BY_SIDE)) {
+      setPref(store, name, value);
+    }
+    expectSlots(["focusTimer", "lists"]);
+    setPref(store, "pageLayouts.variant", undefined);
+    expectSlots(initialKeys);
+    setPref(store, "widgets.focusTimer.enabled", false);
+    expectSlots(["lists", "widgets-add-button"]);
+    setPref(store, "widgets.focusTimer.enabled", true);
+    expectSlots(initialKeys);
+
+    const lists = grid(container).querySelector('[data-widget-id="lists"]');
+    rerender({ widgetIds: ["lists"] });
+    expectSlots(["lists"]);
+    expect(grid(container).querySelector('[data-widget-id="lists"]')).toBe(
+      lists
+    );
+    rerender({ widgetIds: ["lists", "focusTimer"] });
+    expectSlots(["focusTimer", "lists"]);
+    expect(grid(container).querySelector('[data-widget-id="lists"]')).toBe(
+      lists
+    );
+    rerender({});
+    expectSlots(initialKeys);
+
+    setPref(store, "nova.enabled", false);
+    expect(grid(container).querySelector("[data-slot-key]")).toBeNull();
+    setPref(store, "nova.enabled", true);
+    expectSlots(initialKeys);
+    expect(grid(container).children).toHaveLength(3);
+    const nodes = [...grid(container).querySelectorAll("[data-widget-id]")];
+    setPref(store, "widgets.order", "lists,focusTimer");
+    expectSlots(["lists", "focusTimer", "widgets-add-button"]);
+    for (const node of nodes) {
+      expect(
+        grid(container).querySelector(
+          `[data-widget-id="${node.dataset.widgetId}"]`
+        )
+      ).toBe(node);
+    }
+  });
+
+  it("renders the startup cache inline, and the server renderer accepts it", () => {
+    const state = {
+      ...twoWidgetsState(),
+      App: {
+        ...INITIAL_STATE.App,
+        isForStartupCache: {
+          ...INITIAL_STATE.App.isForStartupCache,
+          App: true,
+        },
+      },
+    };
+    const { container, store } = renderWidgets(state);
+    expect(grid(container).querySelector("[data-slot-key]")).toBeNull();
+    expect(
+      container.querySelector("#widgets-container > .widget-wrapper")
+    ).toBeInTheDocument();
+    const { TextEncoder } = require("util");
+    const { MessageChannel } = require("worker_threads");
+    const previousTextEncoder = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "TextEncoder"
+    );
+    const previousMessageChannel = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "MessageChannel"
+    );
+    const channels = [];
+    try {
+      globalThis.TextEncoder ??= TextEncoder;
+      globalThis.MessageChannel ??= class extends MessageChannel {
+        constructor() {
+          super();
+          channels.push(this);
+        }
+      };
+      const { renderToString } = require("react-dom/server.browser");
+      let markup;
+      expect(() => {
+        markup = renderToString(
+          <Provider store={store}>
+            <Widgets />
+          </Provider>
+        );
+      }).not.toThrow();
+      expect(markup).toContain("widgets-container");
+      expect(markup).toContain('data-widget-id="lists"');
+    } finally {
+      for (const channel of channels) {
+        channel.port1.close();
+        channel.port2.close();
+      }
+      if (previousTextEncoder) {
+        Object.defineProperty(globalThis, "TextEncoder", previousTextEncoder);
+      } else {
+        delete globalThis.TextEncoder;
+      }
+      if (previousMessageChannel) {
+        Object.defineProperty(
+          globalThis,
+          "MessageChannel",
+          previousMessageChannel
+        );
+      } else {
+        delete globalThis.MessageChannel;
+      }
+    }
+  });
+
+  it("never moves a widget with insertBefore or appendChild on a reorder", () => {
+    const { container, store } = renderWidgets(twoWidgetsState());
+    const insertBefore = jest.spyOn(Node.prototype, "insertBefore");
+    const appendChild = jest.spyOn(Node.prototype, "appendChild");
+    try {
+      setPref(store, "widgets.order", "lists,focusTimer");
+      for (const spy of [insertBefore, appendChild]) {
+        expect(
+          spy.mock.calls.some(
+            ([node]) =>
+              node.matches?.(".widget-wrapper") ||
+              node.querySelector?.(".widget-wrapper")
+          )
+        ).toBe(false);
+      }
+      expect(slotKeys(container)).toEqual([
+        "lists",
+        "focusTimer",
+        "widgets-add-button",
+      ]);
+    } finally {
+      insertBefore.mockRestore();
+      appendChild.mockRestore();
+    }
+  });
+});
+
 // @experiment(remove) { bug 2069496 }
 describe("<Widgets> row ad slot", () => {
   const SPOC = {
@@ -2294,8 +2657,8 @@ describe("<Widgets> row ad slot", () => {
           "widgets.system.maximized": true,
           "widgets.system.clocks.enabled": true,
           "widgets.clocks.enabled": true,
-          "widgets.system.stocks.enabled": true,
-          "widgets.stocks.enabled": true,
+          "widgets.system.privacy.enabled": true,
+          "widgets.privacy.enabled": true,
           ...values,
         },
       },
@@ -2371,7 +2734,7 @@ describe("<Widgets> row ad slot", () => {
   it("renders right after the first widget", () => {
     const { container } = renderWidgets(adState());
     const cells = [
-      ...container.querySelectorAll("#widgets-container > .widget-wrapper"),
+      ...container.querySelectorAll("#widgets-container .widget-wrapper"),
     ];
 
     expect(cells[1]).toHaveClass("widgets-row-ad-cell");
@@ -2402,6 +2765,7 @@ describe("<Widgets> row ad slot", () => {
       pointerId: 1,
       pointerType: "mouse",
       button: 0,
+      buttons: 1,
       clientX: 50,
       clientY,
     });
@@ -2432,17 +2796,20 @@ describe("<Widgets> row ad slot", () => {
     (held, resident) => {
       const { container } = renderWidgets(
         adState({
-          "widgets.order": "clocks,lists,stocks",
+          "widgets.order": "clocks,lists,privacy",
           "widgets.clocks.size": resident,
-          "widgets.stocks.size": held,
+          "widgets.privacy.size": held,
         })
       );
 
       dragLastToFront(container);
 
       const dragged = container.querySelector(".widget-wrapper[data-dragging]");
-      expect(dragged).toHaveAttribute("data-widget-id", "stocks");
-      expect(dragged.nextElementSibling).toHaveClass("widgets-row-ad-cell");
+      expect(dragged).toHaveAttribute("data-widget-id", "privacy");
+      expect(dragged.parentElement.nextElementSibling).toHaveAttribute(
+        "data-slot-key",
+        "widgets-row-ad"
+      );
     }
   );
 
@@ -2455,7 +2822,7 @@ describe("<Widgets> row ad slot", () => {
     const one = renderWidgets(
       adState({
         "widgets.clocks.enabled": false,
-        "widgets.stocks.enabled": false,
+        "widgets.privacy.enabled": false,
       })
     ).container;
     expect(adCell(one)).toHaveAttribute("data-widgets-before", "1");
@@ -2489,5 +2856,38 @@ describe("<Widgets> row ad slot", () => {
       expect(cell).toHaveClass("large-widget");
       expect(cell).not.toHaveClass("medium-widget");
     }
+  });
+
+  it("slots the row ad after the first widget", () => {
+    const { container } = renderWidgets(
+      adState({ "widgets.order": "clocks,lists,privacy" })
+    );
+    expect(slotKeys(container).slice(0, 4)).toEqual([
+      "clocks",
+      "widgets-row-ad",
+      "lists",
+      "privacy",
+    ]);
+  });
+
+  it("adds and removes the row ad slot as the variant changes", () => {
+    const { container, store } = renderWidgets(
+      adState({ "widgets.order": "clocks,lists,privacy" })
+    );
+    setPref(store, "pageLayouts.variant", "nova-full-width");
+    expect(slotKeys(container)).not.toContain("widgets-row-ad");
+    expect(grid(container).querySelectorAll("[data-slot-key]")).toHaveLength(
+      grid(container).children.length
+    );
+    setPref(store, "pageLayouts.variant", "widgets-ad-large");
+    expect(slotKeys(container).slice(0, 4)).toEqual([
+      "clocks",
+      "widgets-row-ad",
+      "lists",
+      "privacy",
+    ]);
+    expect(grid(container).querySelectorAll("[data-slot-key]")).toHaveLength(
+      grid(container).children.length
+    );
   });
 });

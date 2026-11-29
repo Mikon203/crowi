@@ -43,6 +43,7 @@
 #include "mozilla/dom/FromParser.h"
 #include "mozilla/fallible.h"
 #include "mozilla/gfx/Point.h"
+#include "mozilla/intl/FluentArg.h"
 #include "nsCOMPtr.h"
 #include "nsIContent.h"
 #include "nsIContentPolicy.h"
@@ -281,6 +282,17 @@ enum class PropertiesFile : uint8_t {
 
 namespace mozilla::dom {
 enum JSONBehavior { UndefinedIsNullStringLiteral, UndefinedIsVoidString };
+
+// Fluent resources that can be used to report localized messages from C++.
+enum class FluentResourceFile : uint8_t {
+  DOM,
+  DOM_DEPRECATIONS,
+  DOM_DIALOGS,
+  DOM_FORM_VALIDATION,
+  _COUNT
+};
+
+enum class AltText : bool { Exclude, Include };
 }  // namespace mozilla::dom
 
 /**
@@ -1415,11 +1427,31 @@ class nsContentUtils {
           mozilla::JSCallingLocation::Get());
 
   /**
+   * Report a message localized with Fluent to the error console.
+   *   @param aErrorFlags See nsIScriptError.
+   *   @param aCategory Name of module reporting error.
+   *   @param aDocument Reference to the document which triggered the message.
+   *   @param aFile Fluent resource containing the localized message.
+   *   @param aL10nId Fluent message identifier.
+   *   @param [aArgs=empty-array] (Optional) Named arguments for the message.
+   *   @param aLocation message location. Pass the empty location to omit it.
+   */
+  static nsresult ReportToConsole(
+      uint32_t aErrorFlags, const nsACString& aCategory,
+      const Document* aDocument, mozilla::dom::FluentResourceFile aFile,
+      const nsACString& aL10nId,
+      const nsTArray<mozilla::intl::FluentArg>& aArgs =
+          nsTArray<mozilla::intl::FluentArg>(),
+      const mozilla::SourceLocation& aLocation =
+          mozilla::JSCallingLocation::Get());
+
+  /**
    * Queue a deprecation report for a deprecated operation, to be delivered
    * through the Reporting API. The localized warning message for the operation
-   * is looked up in the DOM properties file.
-   *   @param aGlobal The global object the report is associated with.
-   *   @param aDoc Document used to localize the warning message. May be null.
+   * is looked up in Fluent if it has been migrated, or in the DOM properties
+   * file otherwise.
+   *   @param aGlobal The global object the report is associated with. It is
+   *          also used to decide whether to localize the message in en-US.
    *   @param aURI URI to attribute the report to. If it uses the data scheme,
    *          only the scheme is reported to avoid copying a potentially long
    *          spec.
@@ -1430,7 +1462,7 @@ class nsContentUtils {
    *          Document::WarnOnceAbout.
    */
   static void ReportDeprecation(
-      nsIGlobalObject* aGlobal, const Document* aDoc, nsIURI* aURI,
+      nsIGlobalObject* aGlobal, nsIURI* aURI,
       mozilla::dom::DeprecatedOperations aOperation,
       const mozilla::JSCallingLocation& aLocation,
       const nsTArray<nsString>& aParams = nsTArray<nsString>());
@@ -1564,6 +1596,47 @@ class nsContentUtils {
   static nsresult FormatMaybeLocalizedString(
       PropertiesFile aFile, const char* aKey, Document* aDocument,
       const nsTArray<nsString>& aParamArray, nsAString& aResult);
+
+  /**
+   * Format the Fluent message |aL10nId| from resource |aFile| synchronously,
+   * using the application locales. Returns an error if the message is missing
+   * or can't be formatted.
+   */
+  static nsresult FormatFluentString(
+      mozilla::dom::FluentResourceFile aFile, const nsACString& aL10nId,
+      const nsTArray<mozilla::intl::FluentArg>& aArgs, nsAString& aResult);
+
+  /**
+   * Same as FormatFluentString, except that it uses the en-US locale if
+   * aGlobal (a window or a worker global) should spoof English. Use this for
+   * strings that are exposed to web content.
+   */
+  static nsresult FormatMaybeLocalizedFluentString(
+      mozilla::dom::FluentResourceFile aFile, const nsACString& aL10nId,
+      const nsTArray<mozilla::intl::FluentArg>& aArgs, nsIGlobalObject* aGlobal,
+      nsAString& aResult);
+
+  /**
+   * Same as above, but uses aDocument to decide whether to spoof English (see
+   * GetMaybeLocalizedString).
+   */
+  static nsresult FormatMaybeLocalizedFluentString(
+      mozilla::dom::FluentResourceFile aFile, const nsACString& aL10nId,
+      const nsTArray<mozilla::intl::FluentArg>& aArgs,
+      const Document* aDocument, nsAString& aResult);
+
+  /**
+   * If the warning for aOperation has been migrated to Fluent, sets its message
+   * identifier (in FluentResourceFile::DOM_DEPRECATIONS) and arguments, and
+   * returns true. aParams are the positional parameters passed to
+   * Document::WarnOnceAbout. This is transitional: once all deprecation
+   * warnings are migrated, the identifiers should move to
+   * nsDeprecatedOperationList.inc.
+   */
+  static bool GetDeprecationFluentMessage(
+      mozilla::dom::DeprecatedOperations aOperation,
+      const nsTArray<nsString>& aParams, nsACString& aL10nId,
+      nsTArray<mozilla::intl::FluentArg>& aArgs);
 
   /**
    * Returns true if aDocument is a chrome document
@@ -1999,11 +2072,26 @@ class nsContentUtils {
   // automatically do default sanitization using the nsTreeSantizer when called
   // from system privileged or about: code.
   static const int32_t kParseFragmentPrivilegedDefaultSanitization = -1;
-  // Warning: Only use this for safe callers that do their own sanitization like
-  // setHTML().
+  // Warning: Only use this for callers that do their own sanitization like
+  // setHTML(), or that deliberately do none like setHTMLUnsafe() without a
+  // sanitizer.
   static const int32_t kParseFragmentNoSanitization = -2;
 
+  /**
+   * Whether ParseFragmentHTML() and ParseFragmentXML() sanitize a fragment
+   * parsed for a node with aPrincipal, given their aFlags.
+   */
+  static bool ShouldSanitizeFragment(nsIPrincipal* aPrincipal, int32_t aFlags);
+
+  /**
+   * Whether ParseFragmentHTML(), ParseDocumentHTML() or ParseFragmentXML() is
+   * running, which they don't allow to be reentered.
+   */
+  static bool IsFragmentParsingActive() { return sFragmentParsingActive; }
+
   enum class SanitizerMode { Safe, Unsafe };
+
+  enum class DeclarativeShadowRoots { Allow, Disallow };
 
   /**
    * Invoke the fragment parsing algorithm (innerHTML) using the HTML parser.
@@ -2034,6 +2122,10 @@ class nsContentUtils {
    * while parsing.
    * @param aSanitizerMode whether to safely sanitize, i.e.
    * "remove javascript navigation URLs".
+   * @param aDeclarativeShadowRoots the fragment parsing algorithm's
+   * allowDeclarativeShadowRoots; DeclarativeShadowRoots::Allow only for
+   * setHTML() and setHTMLUnsafe(). Defaults to
+   * DeclarativeShadowRoots::Disallow.
    * @return NS_ERROR_DOM_INVALID_STATE_ERR if a re-entrant attempt to parse
    *         fragments is made, NS_ERROR_OUT_OF_MEMORY if aSourceBuffer is too
    *         long and NS_OK otherwise.
@@ -2045,7 +2137,9 @@ class nsContentUtils {
       mozilla::Maybe<RefPtr<mozilla::dom::CustomElementRegistry>>
           aCustomElementRegistry,
       mozilla::dom::Sanitizer* aSanitizer = nullptr,
-      SanitizerMode aSanitizerMode = SanitizerMode::Unsafe);
+      SanitizerMode aSanitizerMode = SanitizerMode::Unsafe,
+      DeclarativeShadowRoots aDeclarativeShadowRoots =
+          DeclarativeShadowRoots::Disallow);
 
   /**
    * Invoke the fragment parsing algorithm (innerHTML) using the XML parser.
@@ -2189,6 +2283,14 @@ class nsContentUtils {
   static bool AppendNodeTextContent(const nsINode* aNode, bool aDeep,
                                     nsACString& aResult,
                                     const mozilla::fallible_t&);
+
+  /**
+   * Collect HTML-aware text content, optionally including image alternative
+   * text. https://html.spec.whatwg.org/#get-html-aware-text-content
+   */
+  static void GetHTMLAwareTextContent(const mozilla::dom::Element& aElement,
+                                      mozilla::dom::AltText aAltText,
+                                      nsAString& aResult);
 
   /**
    * Utility method that checks if a given node has any non-empty children. This
@@ -3161,6 +3263,8 @@ class nsContentUtils {
   static mozilla::LayoutDeviceIntPoint ToWidgetPoint(
       const mozilla::CSSPoint& aPoint, const nsPoint& aOffset,
       nsPresContext* aPresContext);
+
+  static EventMessage ContentCommandFromString(const nsAString& aType);
 
   /**
    * Synthesize a mouse event to the given widget

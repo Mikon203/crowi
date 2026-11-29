@@ -1121,13 +1121,22 @@ class MacroAssemblerX86Shared : public Assembler {
 
   // Emit a JMP that can be toggled to a CMP. See ToggleToJmp(), ToggleToCmp().
   CodeOffset toggledJump(Label* label) {
+    MOZ_ASSERT(!label->isNear());
     CodeOffset offset(size());
     jump(label);
     return offset;
   }
 
-  template <typename T>
-  void computeEffectiveAddress(const T& address, Register dest) {
+  void computeEffectiveAddress(const Address& address, Register dest) {
+    if (address.offset == 0) {
+      if (address.base != dest) {
+        mov(address.base, dest);
+      }
+      return;
+    }
+    lea(Operand(address), dest);
+  }
+  void computeEffectiveAddress(const BaseIndex& address, Register dest) {
     lea(Operand(address), dest);
   }
 

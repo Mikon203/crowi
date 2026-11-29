@@ -53,7 +53,8 @@ already_AddRefed<IPDLUnitTestParent> IPDLUnitTestParent::CreateCrossProcess() {
   }
   prefSerializer->AddSharedPrefCmdLineArgs(*parent->mSubprocess, extraArgs);
 
-  if (!parent->mSubprocess->SyncLaunch(std::move(extraArgs))) {
+  if (!parent->mSubprocess->LaunchAndWaitForProcessHandle(
+          std::move(extraArgs))) {
     ADD_FAILURE() << "Subprocess launch failed";
     return nullptr;
   }
@@ -117,7 +118,7 @@ ipc::IPCResult IPDLUnitTestParent::RecvReport(const TestPartResult& aReport) {
 
   // Report the failure
   ADD_FAILURE_AT(aReport.filename().get(), aReport.lineNumber())
-      << "[child " << OtherPid() << "] " << aReport.summary();
+      << "[child " << OtherChildID() << "] " << aReport.summary();
 
   // If the failure was fatal, kill the child process to avoid hangs.
   if (aReport.fatal()) {

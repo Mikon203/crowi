@@ -141,7 +141,7 @@ tasks:
         shipping-product: firefox
         treeherder:
             platform: osx-shippable/opt
-        worker-type: b-linux-docker-amd
+        worker-type: b-linux-docker-large-amd
         worker:
             max-run-time: 7200
             env:
@@ -180,6 +180,8 @@ tasks:
                 - linux64-dump_syms
                 - linux64-nasm
                 - linux64-node
+                - linux64-darling
+                - macosx64-metal
                 - macosx64-sdk
                 - sysroot-x86_64-linux-gnu
                 - sysroot-wasm32-wasi
@@ -190,7 +192,7 @@ tasks:
         shipping-product: firefox
         treeherder:
             platform: osx-aarch64-shippable/opt
-        worker-type: b-linux-docker-amd
+        worker-type: b-linux-docker-large-amd
         worker:
             max-run-time: 7200
             env:
@@ -230,6 +232,8 @@ tasks:
                 - linux64-dump_syms
                 - linux64-nasm
                 - linux64-node
+                - linux64-darling
+                - macosx64-metal
                 - macosx64-sdk
                 - sysroot-x86_64-linux-gnu
                 - sysroot-wasm32-wasi
@@ -240,7 +244,7 @@ tasks:
         shipping-product: firefox
         treeherder:
             platform: osx-aarch64-nightlyasrelease/opt
-        worker-type: b-linux-docker-amd
+        worker-type: b-linux-docker-large-amd
         worker:
             max-run-time: 7200
             env:
@@ -280,6 +284,8 @@ tasks:
                 - linux64-dump_syms
                 - linux64-nasm
                 - linux64-node
+                - linux64-darling
+                - macosx64-metal
                 - macosx64-sdk
                 - sysroot-x86_64-linux-gnu
                 - sysroot-wasm32-wasi

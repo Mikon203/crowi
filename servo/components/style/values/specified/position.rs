@@ -827,7 +827,11 @@ impl PositionTryOrder {
     ToShmem,
     ToTyped,
 )]
-#[css(bitflags(single = "always", mixed = "anchor-valid,anchor-visible,no-overflow"))]
+#[css(bitflags(
+    single = "always",
+    mixed = "anchor-valid,anchors-valid,anchor-visible,anchors-visible,no-overflow",
+    overlapping_bits
+))]
 #[repr(C)]
 /// Specified keyword values for the position-visibility property.
 pub struct PositionVisibility(u8);
@@ -1614,7 +1618,7 @@ impl ToCss for GridAutoFlow {
 /// Whether the `balance` value of `flex-wrap` is enabled.
 #[inline]
 fn flex_wrap_balance_enabled() -> bool {
-    crate::pref!("layout.flexbox.balance", gecko = false)
+    crate::pref!("layout.css.flexbox-balance.enabled", gecko = false)
 }
 
 /// The specified and computed value of the `flex-wrap` property:

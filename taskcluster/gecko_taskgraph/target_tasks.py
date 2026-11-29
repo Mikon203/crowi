@@ -58,6 +58,7 @@ UNCOMMON_TRY_TASK_LABELS = [
     r"-artifact[/-]",  # Artifact build test jobs - Bug 1945658
     r"-ccov",
     r"-profiling-",  # talos/raptor profiling jobs are run too often
+    r"-test-verify-path",  # Expensive, bug 2098497
     r"-32-.*-webgpu",  # webgpu gets little benefit from these tests.
     r"-asan-.*-webgpu",
     r"-tsan-.*-webgpu",
@@ -872,6 +873,8 @@ def target_tasks_custom_car_perf_testing(full_task_graph, parameters, graph_conf
         attributes = task.attributes
         if attributes.get("unittest_suite") != "raptor":
             return False
+        if attributes.get("ab_profiles"):
+            return False
 
         try_name = attributes.get("raptor_try_name")
         if "network-bench" in try_name and "linux" not in platform:
@@ -906,6 +909,8 @@ def target_tasks_general_perf_testing(full_task_graph, parameters, graph_config)
         attributes = task.attributes
         if attributes.get("unittest_suite") != "raptor":
             return False
+        if attributes.get("ab_profiles"):
+            return False
 
         try_name = attributes.get("raptor_try_name")
 
@@ -917,6 +922,10 @@ def target_tasks_general_perf_testing(full_task_graph, parameters, graph_config)
 
         # Bug 2014270 - Disable speedometer2 on production branches
         if "speedometer2" in try_name:
+            return False
+
+        # Bug 2077267 - Only runs in the daily mozilla-central crons
+        if "speedometer3-a11y" in try_name:
             return False
 
         # Bug 1867669 - Temporarily disable all live site tests
@@ -938,11 +947,6 @@ def target_tasks_general_perf_testing(full_task_graph, parameters, graph_config)
                 return False
             # Bug 1961145 - Disable bing-search for test-windows11-64-24h2-shippable
             if "windows11" in platform and "bing-search" in try_name:
-                return False
-            # Bug 2074111 - Already running on macosx1500
-            if "macosx1470" in platform and (
-                "jetstream3" in try_name or "speedometer3" in try_name
-            ):
                 return False
             if "browsertime" in try_name:
                 if "chrome" in try_name:
@@ -1082,6 +1086,12 @@ def target_tasks_speedometer_tests(full_task_graph, parameters, graph_config):
             return False
 
         try_name = attributes.get("raptor_try_name")
+        # Bug 2077267 - Run Speedometer 3 with accessibility enabled daily
+        if (
+            "firefox-speedometer3-a11y" in try_name
+            or "speedometer3-a11y-mobile-fenix" in try_name
+        ) and ("shippable" in platform or "nightlyasrelease" in platform):
+            return True
         if accept_raptor_desktop_build(platform):
             if (
                 "browsertime" in try_name
@@ -1323,6 +1333,12 @@ def target_tasks_build_linux64_clang_trunk_perf(
     return [l for l, t in full_task_graph.tasks.items() if filter(t.label)]
 
 
+@register_target_task("linux64_mold_debug")
+def target_tasks_linux64_mold_debug(full_task_graph, parameters, graph_config):
+    """Select the linux64 debug build linked with mold"""
+    return ["build-linux64-mold/debug"]
+
+
 # Run Updatebot's cron job 4 times daily.
 @register_target_task("updatebot_cron")
 def target_tasks_updatebot_cron(full_task_graph, parameters, graph_config):
@@ -1477,11 +1493,14 @@ def target_tasks_codereview(full_task_graph, parameters, graph_config):
 
     def filter(task):
         # Ending tasks
-        if task.label == "code-review-issues":
+        if task.kind == "code-review":
             return True
 
         # Analyzer tasks
-        if task.attributes.get("code-review") is True:
+        if (
+            task.attributes.get("code-review") is True
+            or task.attributes.get("code-review-build-test") is True
+        ):
             return True
 
         return False
@@ -1533,6 +1552,10 @@ def target_tasks_daily_beta_perf(full_task_graph, parameters, graph_config):
 
         # Bug 2014270 - Disable speedometer2 on production branches
         if "speedometer2" in try_name:
+            return False
+
+        # Bug 2077267 - Only runs in the daily mozilla-central crons
+        if "speedometer3-a11y" in try_name:
             return False
 
         # Select beta tasks for awsy
@@ -1612,6 +1635,10 @@ def target_tasks_weekly_release_perf(full_task_graph, parameters, graph_config):
 
         # Bug 2014270 - Disable speedometer2 on production branches
         if "speedometer2" in try_name:
+            return False
+
+        # Bug 2077267 - Only runs in the daily mozilla-central crons
+        if "speedometer3-a11y" in try_name:
             return False
 
         # Select release tasks for awsy

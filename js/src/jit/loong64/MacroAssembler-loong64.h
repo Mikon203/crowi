@@ -53,6 +53,16 @@ struct ImmTagSignExt : public Imm32 {
   explicit ImmTagSignExt(JSValueTag mask) : Imm32(signExtend(mask)) {}
 };
 
+// The upper 32 bits of a Value whose payload fits in 32 bits are its tag
+// shifted left by 15. Sign-extended, as LD.W loads them, they are a multiple of
+// |1 << (JSVAL_TAG_SHIFT - 32)|, which LU12I.W loads in one instruction.
+struct ImmTagUpperWord : public Imm32 {
+  static_assert(JSVAL_TAG_SHIFT - 32 >= 12, "LU12I.W loads the shifted tag");
+
+  explicit ImmTagUpperWord(JSValueTag tag)
+      : Imm32(static_cast<int32_t>(tag << (JSVAL_TAG_SHIFT - 32))) {}
+};
+
 static const int defaultShift = 3;
 static_assert(1 << defaultShift == sizeof(JS::Value),
               "The defaultShift is wrong");
@@ -234,8 +244,8 @@ class MacroAssemblerLOONG64 : public Assembler {
   FaultingCodeRange ma_fld_d(FloatRegister ft, Address address);
   FaultingCodeRange ma_fst_d(FloatRegister ft, Address address);
   FaultingCodeRange ma_fst_s(FloatRegister ft, Address address);
-  FaultingCodeRange ma_vld(FloatRegister vd, Address address);
-  FaultingCodeRange ma_vst(FloatRegister vd, Address address);
+  FaultingCodeRange ma_vld(VRegister vd, Address address);
+  FaultingCodeRange ma_vst(VRegister vd, Address address);
 
   void ma_pop(FloatRegister f);
   void ma_push(FloatRegister f);
@@ -563,6 +573,9 @@ class MacroAssemblerLOONG64Compat : public MacroAssemblerLOONG64 {
   Address computeScaledAddress(const BaseIndex& address,
                                UseScratchRegisterScope& temps);
 
+  Address computeAbsoluteAddress(AbsoluteAddress address,
+                                 UseScratchRegisterScope& temps);
+
   void j(Label* dest) { ma_b(dest); }
 
   void mov(Register src, Register dest) { ma_move(dest, src); }
@@ -776,33 +789,22 @@ class MacroAssemblerLOONG64Compat : public MacroAssemblerLOONG64 {
   }
 
   void unboxWasmAnyRefGCThingForGCBarrier(const Address& src, Register dest) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    MOZ_ASSERT(scratch != dest);
-    movePtr(ImmWord(wasm::AnyRef::GCThingMask), scratch);
     loadPtr(src, dest);
-    as_and(dest, dest, scratch);
+    ma_and(dest, dest, ImmWord(wasm::AnyRef::GCThingMask));
   }
 
   // Like unboxGCThingForGCBarrier, but loads the GC thing's chunk base.
   void getGCThingValueChunk(const Address& src, Register dest) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    MOZ_ASSERT(scratch != dest);
     loadPtr(src, dest);
-    movePtr(ImmWord(JS::detail::ValueGCThingPayloadChunkMask), scratch);
-    as_and(dest, dest, scratch);
+    ma_and(dest, dest, ImmWord(JS::detail::ValueGCThingPayloadChunkMask));
   }
   void getGCThingValueChunk(const ValueOperand& src, Register dest) {
-    MOZ_ASSERT(src.valueReg() != dest);
-    movePtr(ImmWord(JS::detail::ValueGCThingPayloadChunkMask), dest);
-    as_and(dest, dest, src.valueReg());
+    ma_and(dest, src.valueReg(),
+           ImmWord(JS::detail::ValueGCThingPayloadChunkMask));
   }
 
   void getWasmAnyRefGCThingChunk(Register src, Register dest) {
-    MOZ_ASSERT(src != dest);
-    movePtr(ImmWord(wasm::AnyRef::GCThingChunkMask), dest);
-    as_and(dest, dest, src);
+    ma_and(dest, src, ImmWord(wasm::AnyRef::GCThingChunkMask));
   }
 
   void unboxInt32(const ValueOperand& operand, Register dest);
@@ -883,6 +885,20 @@ class MacroAssemblerLOONG64Compat : public MacroAssemblerLOONG64 {
                                     Register scratch) {
     splitSignExtTag(value, scratch);
     return scratch;
+  }
+
+  // Branch on the tag of a Value in memory by comparing its upper word with
+  // ImmTagUpperWord(tag), which takes one instruction fewer than loading the
+  // Value and extracting the sign-extended tag.
+  template <typename T>
+  void branchTestTagUpperWord(Condition cond, const T& address, JSValueTag tag,
+                              Label* label) {
+    T upperWord = address;
+    upperWord.offset += static_cast<int32_t>(sizeof(uint32_t));
+    UseScratchRegisterScope temps(*this);
+    const Register scratch = temps.Acquire();
+    load32(upperWord, scratch);
+    ma_b(scratch, ImmTagUpperWord(tag), label, cond);
   }
 
   void loadInt32OrDouble(const Address& src, FloatRegister dest);
@@ -1097,6 +1113,7 @@ class MacroAssemblerLOONG64Compat : public MacroAssemblerLOONG64 {
   void convertUInt64ToDouble(Register src, FloatRegister dest);
 
   void breakpoint(uint32_t value = 0);
+  void crash();
 
   void checkStackAlignment() {
 #ifdef DEBUG

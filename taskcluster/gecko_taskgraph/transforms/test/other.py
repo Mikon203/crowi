@@ -365,7 +365,7 @@ def setup_browsertime(config, tasks):
                 "windows.*aarch64.*": [
                     "browsertime",
                     "win32-geckodriver",
-                    "win32-node",
+                    "win64-aarch64-node",
                 ],
                 "windows.*-64.*": ["browsertime", "win64-geckodriver", "win64-node"],
             },
@@ -790,6 +790,23 @@ def apply_bug2043540_optimization(config, tasks):
             task.get("test-name") == "mochitest-browser-chrome"
             and "macosx1015-64" in test_platform
         ):
+            task["optimization"] = {"test-backstop": None}
+        yield task
+
+
+@transforms.add
+def run_wayland_on_backstop(config, tasks):
+    """Linux Wayland tasks scheduled only on autoland and mozilla-central are
+    tier 2 and only run on backstop pushes, until they are green enough to
+    run on every push."""
+    for task in tasks:
+        run_on_projects = set(task["run-on-projects"])
+        if (
+            "-wayland" in task["test-platform"]
+            and run_on_projects
+            and run_on_projects <= {"autoland", "mozilla-central"}
+        ):
+            task["tier"] = 2
             task["optimization"] = {"test-backstop": None}
         yield task
 
@@ -1321,4 +1338,24 @@ def set_perfherder_extra_options(config, tasks):
             options.append(variant)
         env = task.setdefault("worker", {}).setdefault("env", {})
         env.setdefault("PERFHERDER_EXTRA_OPTIONS", " ".join(options))
+        yield task
+
+
+@transforms.add
+def set_repeat_tests(config, tasks):
+    repeat = config.params["try_task_config"].get("repeat-tests")
+    supported_suites = [
+        "mochitest",
+        "crashtest",
+        "reftest",
+        "web-platform-tests",
+        "xpcshell",
+    ]
+    for task in tasks:
+        if repeat and any(
+            task["suite"].startswith(suite) for suite in supported_suites
+        ):
+            extra = task["mozharness"].setdefault("extra-options", [])
+            if not any(a.startswith("--repeat") for a in extra):
+                extra.append(f"--repeat={repeat - 1}")
         yield task

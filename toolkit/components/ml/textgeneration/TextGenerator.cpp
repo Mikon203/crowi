@@ -82,10 +82,10 @@ static TextGenerationOptions ResolveTextGenerationOptions(
   const uint32_t numThreadsDecoding = aOptions.mNumThreadsDecoding > 0
                                           ? aOptions.mNumThreadsDecoding
                                           : numThreads;
-  return TextGenerationOptions(
-      aOptions.mContextSize, numThreads, numThreadsDecoding,
-      aOptions.mBatchSize, aOptions.mUbatchSize, aOptions.mKvCacheDtype,
-      aOptions.mFlashAttn, ToDevicePlacement(aOptions.mPlacement));
+  return TextGenerationOptions(numThreads, numThreadsDecoding,
+                               aOptions.mBatchSize, aOptions.mKvCacheDtype,
+                               aOptions.mFlashAttn,
+                               ToDevicePlacement(aOptions.mPlacement));
 }
 
 static Result<mozilla::ipc::FileDescriptor, const char*> BlobToModelFd(
@@ -323,7 +323,7 @@ already_AddRefed<Promise> TextGenerator::Generate(
   const uint32_t chunkTokens = request.bufferLength();
   mActor->SendGenerate(request)->Then(
       GetMainThreadSerialEventTarget(), __func__,
-      [promise, self, generateStart, stats,
+      [promise, self, generateStart, stats = std::move(stats),
        chunkTokens](const GenerateResponse& aResponse) {
         self->OnGenerateSettled();
         if (aResponse.type() == GenerateResponse::TGenerateError) {

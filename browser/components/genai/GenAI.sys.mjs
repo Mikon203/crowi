@@ -17,7 +17,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   ASRouterTargeting: "resource:///modules/asrouter/ASRouterTargeting.sys.mjs",
   BrowserSearchTelemetry:
     "moz-src:///browser/components/search/BrowserSearchTelemetry.sys.mjs",
-  ContentAnalysisUtils: "resource://gre/modules/ContentAnalysisUtils.sys.mjs",
+  ContentAnalysisUtils:
+    "moz-src:///toolkit/components/contentanalysis/ContentAnalysisUtils.sys.mjs",
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
   EveryWindow: "resource:///modules/EveryWindow.sys.mjs",
   NimbusFeatures: "resource://nimbus/ExperimentAPI.sys.mjs",
@@ -26,6 +27,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   ReaderMode: "moz-src:///toolkit/components/reader/ReaderMode.sys.mjs",
   SearchService: "moz-src:///toolkit/components/search/SearchService.sys.mjs",
   SearchUIUtils: "moz-src:///browser/components/search/SearchUIUtils.sys.mjs",
+  SelectionUtils: "resource://gre/modules/SelectionUtils.sys.mjs",
   SidebarManager:
     "moz-src:///browser/components/sidebar/SidebarManager.sys.mjs",
 });
@@ -361,7 +363,7 @@ export const GenAI = {
         id: "localhost",
         link1: "https://llamafile.ai",
         linksId: "genai-settings-chat-localhost-links",
-        maxLength: 8192,
+        maxLength: 32768,
         name: "localhost",
       },
     ],
@@ -682,19 +684,8 @@ export const GenAI = {
     const searchActionButton = panel.querySelector("#search-action-button");
 
     // Matches the context menu's "Search <engine> for <selection>" label.
-    const truncateSelection = selection => {
-      const collapsed = selection.replace(/\s+/g, " ").trim();
-      if (collapsed.length <= 15) {
-        return collapsed;
-      }
-      let truncLength = 15;
-      const truncChar = collapsed[15].charCodeAt(0);
-      // Handle surrogate pairs.
-      if (truncChar >= 0xdc00 && truncChar <= 0xdfff) {
-        truncLength++;
-      }
-      return collapsed.substring(0, truncLength) + Services.locale.ellipsis;
-    };
+    const truncateSelection = selection =>
+      lazy.SelectionUtils.truncateForDisplay(selection, 15);
 
     // Returns the engine the action searches with, or null if the action ends
     // up hidden, so callers can tell whether the menu has anything to offer.
@@ -778,11 +769,7 @@ export const GenAI = {
     });
 
     copyActionButton.addEventListener("click", async () => {
-      lazy.ClipboardHelper.copyString(
-        panel.selectionData.selection,
-        panel.selectionData.browser.browsingContext.currentWindowContext
-      );
-
+      const generation = ++copyGeneration;
       Glean.selectionMenu.actionClick.record({
         action: "copy",
         selection: panel.selectionData.selection.length,
@@ -790,7 +777,24 @@ export const GenAI = {
       });
       panel.markInteracted();
 
-      const generation = ++copyGeneration;
+      const { windowGlobal, browser, selection } = panel.selectionData;
+      let copied = false;
+      if (windowGlobal?.isCurrentGlobal) {
+        copied = await windowGlobal
+          .getActor("GenAI")
+          .sendQuery("CopySelection")
+          .catch(() => false);
+      }
+      if (!copied) {
+        lazy.ClipboardHelper.copyString(
+          selection,
+          browser.browsingContext.currentWindowContext
+        );
+      }
+      if (generation != copyGeneration) {
+        return;
+      }
+
       document.l10n.setAttributes(
         copyConfirmationText,
         "genai-shortcut-copy-confirmation"
@@ -1550,12 +1554,35 @@ export const GenAI = {
         }
         shortcutPanel.startDisplay(isSmartWindow);
 
-        // Position the shortcuts relative to the browser's top-left corner
         const screenYBase = data.screenYDevPx / devicePixelRatio;
+        const screenX = data.screenXDevPx / devicePixelRatio;
+
+        if (
+          lazy.highlightToSearchFeatureGate &&
+          data.selectionTopDevPx != null
+        ) {
+          const menuHeight = 44;
+          const viewportHeight = browser.getBoundingClientRect().height;
+          const selectionTop = data.selectionTopDevPx / devicePixelRatio;
+          const fitsBelow =
+            screenYBase + menuHeight <= browser.screenY + viewportHeight;
+          const fitsAbove = selectionTop - menuHeight >= browser.screenY;
+          shortcutPanel.openPopupAtScreenRect(
+            fitsBelow ? "after_start" : "before_start",
+            screenX,
+            fitsBelow || !fitsAbove ? screenYBase : selectionTop,
+            0,
+            0,
+            false
+          );
+          keepPanelInBrowser(shortcutPanel, browser);
+          break;
+        }
+
+        // Position the shortcuts relative to the browser's top-left corner
         const safeSpace = window.outerHeight - 40;
         // Remove padding if the popup would be offscreen
         const bottomPadding = screenYBase > safeSpace ? 0 : 40;
-        const screenX = data.screenXDevPx / devicePixelRatio;
         const screenY = screenYBase + bottomPadding;
 
         const isRTL = Services.locale.isAppLocaleRTL;
@@ -2346,7 +2373,12 @@ export const GenAI = {
         const text = promptObj.label
           ? `${promptObj.label}: ${content}`
           : `${promptObj.value}\n\n${content}`;
-        aiWindowEl.submitChatMessage({ text, submitType: "shortcuts" });
+        aiWindowEl.submitChatMessage({
+          text,
+          submitType: "shortcuts",
+          untrustedInput: true,
+          privateData: true,
+        });
       }
       return;
     }
@@ -2582,6 +2614,31 @@ function updateIgnoredSites() {
     .split(",")
     .map(site => site.trim().toLowerCase())
     .filter(site => site);
+}
+
+/**
+ * Once the panel is showing, move it back into the page area if its width put
+ * it over a sidebar or past the window edge.
+ *
+ * @param {XULPopupElement} panel
+ * @param {MozBrowser} browser
+ */
+function keepPanelInBrowser(panel, browser) {
+  const abort = new AbortController();
+  panel.addEventListener(
+    "popupshown",
+    () => {
+      const outer = panel.getOuterScreenRect();
+      const left = browser.screenX;
+      const right = left + browser.getBoundingClientRect().width;
+      const x = Math.max(left, Math.min(outer.x, right - outer.width));
+      if (x != outer.x) {
+        panel.moveTo(x, outer.y);
+      }
+    },
+    { once: true, signal: abort.signal }
+  );
+  panel.addEventListener("popuphidden", () => abort.abort(), { once: true });
 }
 
 /**

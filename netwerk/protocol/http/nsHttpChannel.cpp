@@ -49,6 +49,7 @@
 #include "mozilla/dom/PerformanceStorage.h"
 #include "mozilla/dom/PolicyContainer.h"
 #include "mozilla/dom/ReferrerInfo.h"
+#include "mozilla/dom/RemoteType.h"
 #include "mozilla/dom/SecFetch.h"
 #include "mozilla/dom/ServiceWorkerUtils.h"
 #include "mozilla/dom/WindowGlobalParent.h"
@@ -635,8 +636,9 @@ nsresult nsHttpChannel::PrepareToConnect() {
   // off the async operation that can result in calling the lambda (which
   // will Resume), to avoid a race condition.
   nsresult rv = gHttpHandler->AddAcceptAndDictionaryHeaders(
-      mURI, mLoadInfo->GetExternalContentPolicyType(), &mRequestHead, IsHTTPS(),
-      this, nsHttpChannel::StaticSuspend,
+      mURI, mLoadInfo->GetExternalContentPolicyType(), &mRequestHead,
+      IsHTTPS() && IsReadableForDictionaries(false), this,
+      nsHttpChannel::StaticSuspend,
       [self = RefPtr(this)](bool aNeedsResume, DictionaryCacheEntry* aDict) {
         if (aNeedsResume) {
           LOG_DICTIONARIES(("Resuming after getting Dictionary headers"));
@@ -1234,9 +1236,11 @@ nsresult nsHttpChannel::ContinueOnBeforeConnect(bool aShouldUpgrade,
     // fallback mechanism, which restarts the transaction to fall back. Happy
     // Eyeballs instead races endpoints (honoring the HTTPS RR port, hints and
     // ALPN) and dispatches the sticky upgrade onto the winner with no restart,
-    // so it can safely use HTTPS RR. Only disallow HTTPS RR for upgrades that
-    // are not handled by Happy Eyeballs.
-    if (!(mCaps & NS_HTTP_USE_HAPPY_EYEBALLS)) {
+    // so it can safely use HTTPS RR. Without Happy Eyeballs, upgrades can only
+    // use HTTPS RR when nsHttpTransaction is allowed to restart them for the
+    // HTTPS RR fallback.
+    if (!(mCaps & NS_HTTP_USE_HAPPY_EYEBALLS) &&
+        !StaticPrefs::network_http_upgrade_use_https_rr()) {
       DisallowHTTPSRR(mCaps);
     }
   }
@@ -1270,9 +1274,10 @@ nsresult nsHttpChannel::ContinueOnBeforeConnect(bool aShouldUpgrade,
           .SetTRRMode(nsIRequest::GetTRRMode())
           .SetIPv4Disabled(mCaps & NS_HTTP_DISABLE_IPV4)
           .SetIPv6Disabled(mCaps & NS_HTTP_DISABLE_IPV6)
-          .SetHttp3Policy((mCaps & NS_HTTP_DISALLOW_HTTP3)
-                              ? Http3Policy::Disabled
-                              : Http3Policy::Allowed)
+          .SetHttp3Policy(
+              (mCaps & NS_HTTP_DISALLOW_HTTP3)  ? Http3Policy::Disabled
+              : mConnectionInfo->GetHttp3Only() ? Http3Policy::Only
+                                                : Http3Policy::Allowed)
           .SetAnonymousAllowClientCert(
               (mLoadFlags & LOAD_ANONYMOUS_ALLOW_CLIENT_CERT) != 0)
           .Finalize();
@@ -1623,6 +1628,9 @@ nsresult nsHttpChannel::ContinueConnect() {
   if (forceOffline) {
     return NS_ERROR_OFFLINE;
   }
+
+  // Not served from cache, so drop any caller-set cacheReadStart.
+  mCacheReadStart = TimeStamp();
 
   // hit the net...
   nsresult rv = DoConnect(mTransactionSticky);
@@ -2362,6 +2370,16 @@ nsresult nsHttpChannel::CallOnStartRequest() {
     return mStatus;
   }
 
+  // Alt-data describes the cached body, so it doesn't apply to a body coming
+  // from the network.  ContinueProcessNormal() has already dropped it, but
+  // other paths (e.g. OnAuthCancelled()) deliver a network body without it.
+  if (!mCachePump) {
+    mAvailableCachedAltDataType.Truncate();
+    mAltDataInputStream = nullptr;
+    StoreDeliveringAltData(false);
+    mAltDataLength = -1;
+  }
+
   // Ensure mListener->OnStartRequest will be invoked before exiting
   // this function.
   auto onStartGuard = MakeScopeExit([&] {
@@ -2665,7 +2683,8 @@ NS_IMETHODIMP nsHttpChannel::GetHttpProxyResponseHeader(
   return NS_ERROR_NOT_AVAILABLE;
 }
 
-nsresult nsHttpChannel::ProcessFailedProxyConnect(uint32_t httpStatus) {
+nsresult nsHttpChannel::ProcessFailedProxyConnect(uint32_t httpStatus,
+                                                  nsresult aStatus) {
   // Failure to set up a proxy tunnel via CONNECT means one of the following:
   // 1) Proxy wants authorization, or forbids.
   // 2) DNS at proxy couldn't resolve target URL.
@@ -2679,7 +2698,8 @@ nsresult nsHttpChannel::ProcessFailedProxyConnect(uint32_t httpStatus) {
 
   MOZ_ASSERT(mConnectionInfo->UsingConnect(),
              "proxy connect failed but not using CONNECT?");
-  nsresult rv = HttpProxyResponseToErrorCode(httpStatus);
+  nsresult rv =
+      NS_FAILED(aStatus) ? aStatus : HttpProxyResponseToErrorCode(httpStatus);
   LOG(("Cancelling failed proxy CONNECT [this=%p httpStatus=%u]\n", this,
        httpStatus));
 
@@ -3481,9 +3501,12 @@ nsresult nsHttpChannel::ContinueProcessResponse3(nsresult rv) {
         LOG(("ProcessAuthentication failed [rv=%" PRIx32 "]\n",
              static_cast<uint32_t>(rv)));
         if (mTransaction && mTransaction->ProxyConnectFailed()) {
-          return ProcessFailedProxyConnect(httpStatus);
+          return ProcessFailedProxyConnect(
+              httpStatus,
+              rv == NS_ERROR_HTTP_AUTH_SCHEME_DISABLED ? rv : NS_OK);
         }
         if (rv == NS_ERROR_BASIC_HTTP_AUTH_DISABLED ||
+            rv == NS_ERROR_HTTP_AUTH_SCHEME_DISABLED ||
             rv == NS_ERROR_NET_BODY_NOT_REPLAYABLE) {
           mStatus = rv;
         }
@@ -3547,6 +3570,7 @@ nsresult nsHttpChannel::ContinueProcessResponseAfterNotModified(nsresult aRv) {
   // inconsistent state.  Doom it and redirect the channel
   // to the same URI to reload from the network.
   mCacheInputStream.CloseAndRelease();
+  mAltDataInputStream = nullptr;
   if (mCacheEntry) {
     mCacheEntry->AsyncDoom(nullptr);
     mCacheEntry = nullptr;
@@ -3572,10 +3596,6 @@ nsresult nsHttpChannel::ContinueProcessResponseAfterNotModified(nsresult aRv) {
 }
 
 static void ReportHttpResponseVersion(HttpVersion version) {
-  if (Telemetry::CanRecordPrereleaseData()) {
-    glean::http::response_version.AccumulateSingleSample(
-        static_cast<uint32_t>(version));
-  }
   mozilla::glean::networking::http_response_version
       .Get(HttpVersionToTelemetryLabel(version))
       .Add(1);
@@ -3689,6 +3709,7 @@ nsresult nsHttpChannel::ContinueProcessNormal(nsresult rv) {
   // alternative data describes it.  Normally InitCacheEntry() has already
   // dropped it, but not when we no longer hold the entry it came from.
   mAvailableCachedAltDataType.Truncate();
+  mAltDataInputStream = nullptr;
   StoreDeliveringAltData(false);
   mAltDataLength = -1;
 
@@ -3733,7 +3754,8 @@ nsresult nsHttpChannel::ContinueProcessNormal(nsresult rv) {
     // and improve hitrate.  Downside is CPU use, complexity and perhaps delay,
     // maybe.
     nsAutoCString dictionary;
-    if (StaticPrefs::network_http_dictionaries_enable() && IsHTTPS()) {
+    if (StaticPrefs::network_http_dictionaries_enable() && IsHTTPS() &&
+        IsReadableForDictionaries(true)) {
       (void)mResponseHead->GetHeader(nsHttp::Use_As_Dictionary, dictionary);
       if (!dictionary.IsEmpty()) {
         if (!ParseDictionary(mCacheEntry, mResponseHead.get(), true)) {
@@ -4983,6 +5005,15 @@ nsresult nsHttpChannel::OpenCacheEntryInternal(bool isHttps) {
   nsCOMPtr<nsICacheStorage> cacheStorage;
   mCacheEntryURI = mURI;
 
+  // A navigation activated from a prefetch record reads the record's own
+  // entry. A cache-bypassing reload would truncate it, so it doesn't qualify.
+  bool readPrefetchEntry =
+      mNavigationalPrefetchCacheURI &&
+      !BYPASS_LOCAL_CACHE(mLoadFlags, LoadPreferCacheLoadOverBypass());
+  if (readPrefetchEntry) {
+    mCacheEntryURI = mNavigationalPrefetchCacheURI;
+  }
+
   uint32_t cacheEntryOpenFlags;
   bool offline = gIOService->IsOffline();
 
@@ -5004,6 +5035,10 @@ nsresult nsHttpChannel::OpenCacheEntryInternal(bool isHttps) {
     StoreCacheEntryIsReadOnly(true);
   } else if (BYPASS_LOCAL_CACHE(mLoadFlags, LoadPreferCacheLoadOverBypass())) {
     cacheEntryOpenFlags = nsICacheStorage::OPEN_TRUNCATE;
+  } else if (readPrefetchEntry) {
+    // Never write to (or replace) the entry the prefetch record holds.
+    cacheEntryOpenFlags = nsICacheStorage::OPEN_READONLY;
+    StoreCacheEntryIsReadOnly(true);
   } else {
     cacheEntryOpenFlags =
         nsICacheStorage::OPEN_NORMALLY | nsICacheStorage::CHECK_MULTITHREADED;
@@ -5164,6 +5199,7 @@ nsresult nsHttpChannel::MaybeReplaceNoVarySearchAliasEntry() {
   StoreCacheEntryIsWriteOnly(true);
   // The alt-data belonged to the entry we just let go of.
   mAvailableCachedAltDataType.Truncate();
+  mAltDataInputStream = nullptr;
   StoreDeliveringAltData(false);
 
   return NS_OK;
@@ -5205,6 +5241,7 @@ void nsHttpChannel::DiscardCacheEntryCheckState() {
   mCachedResponseHead = nullptr;
   mCacheInputStream.CloseAndRelease();
   mAvailableCachedAltDataType.Truncate();
+  mAltDataInputStream = nullptr;
   StoreDeliveringAltData(false);
   mAltDataLength = -1;
 }
@@ -5219,12 +5256,18 @@ nsHttpChannel::OnCacheEntryCheck(nsICacheEntry* entry, uint32_t* aResult) {
        entry));
 
   // Held for the whole check: this may run on the cache I/O thread while the
-  // backstop timeout runs on the main thread, and the timeout must not slip in
-  // between the test below and the state we arm from here on.
+  // backstop timeout or a cancel runs on the main thread, and neither may slip
+  // in between the tests below and the state we arm from here on.
   MutexAutoLock lock(mCacheWaitLock);
 
   if (mCacheWaitTimedOut) {
     LOG(("  cache entry check arrived after backstop timeout, declining"));
+    *aResult = ENTRY_NOT_WANTED;
+    return NS_OK;
+  }
+
+  if (mCanceled) {
+    LOG(("  cache entry check arrived after cancel, declining"));
     *aResult = ENTRY_NOT_WANTED;
     return NS_OK;
   }
@@ -5681,7 +5724,7 @@ nsresult nsHttpChannel::OnCacheEntryAvailableInternal(nsICacheEntry* entry,
 
   if (mCanceled) {
     LOG(("channel was canceled [this=%p status=%" PRIx32 "]\n", this,
-         static_cast<uint32_t>(static_cast<nsresult>(mStatus))));
+         static_cast<uint32_t>(mStatus.load())));
     return mStatus;
   }
 
@@ -5885,15 +5928,13 @@ nsresult nsHttpChannel::OpenCacheInputStream(nsICacheEntry* cacheEntry,
 
   // If an alternate representation was requested, try to open the alt
   // input stream.
-  // If the entry has a "is-from-child" metadata, then only open the altdata
-  // stream if the consumer is also from child.
-  bool altDataFromChild = false;
-  {
-    nsCString value;
-    rv = cacheEntry->GetMetaDataElement("alt-data-from-child",
-                                        getter_Copies(value));
-    altDataFromChild = !value.IsEmpty();
-  }
+  // If the entry has "alt-data-from-child" metadata (the remote type of the
+  // content process that wrote it), then only open the altdata stream if the
+  // consumer is also from child.
+  nsCString altDataRemoteType;
+  rv = cacheEntry->GetMetaDataElement("alt-data-from-child",
+                                      getter_Copies(altDataRemoteType));
+  bool altDataFromChild = !altDataRemoteType.IsEmpty();
 
   nsAutoCString altDataType;
   (void)cacheEntry->GetAltDataType(altDataType);
@@ -5902,19 +5943,27 @@ nsresult nsHttpChannel::OpenCacheInputStream(nsICacheEntry* cacheEntry,
   mCachedResponseHead->ContentType(contentType);
 
   // Alt-data written by a content process (bytecode cache) may only be
-  // consumed by a load whose principal matches the one that produced it.
+  // consumed by a load from the same remote type, with a principal matching
+  // the one that produced it.  The triggering remote type of a load from a
+  // content process is that of the process which sent it.
   if (altDataFromChild && !altDataType.IsEmpty()) {
     nsAutoCString storedOrigin;
     cacheEntry->GetMetaDataElement("alt-data-principal",
                                    getter_Copies(storedOrigin));
     nsAutoCString currentOrigin;
     GetAltDataBindingOrigin(currentOrigin);
+    dom::RemoteType currentRemoteType;
+    MOZ_ALWAYS_SUCCEEDS(mLoadInfo->GetTriggeringRemoteType(currentRemoteType));
+    nsCString currentRemoteTypeString = currentRemoteType.Stringify();
     if (storedOrigin.IsEmpty() || currentOrigin.IsEmpty() ||
-        !storedOrigin.Equals(currentOrigin)) {
+        !storedOrigin.Equals(currentOrigin) ||
+        !altDataRemoteType.Equals(currentRemoteTypeString)) {
       LOG(
-          ("Rejecting child-written alt-data due to principal mismatch "
-           "[channel=%p, stored='%s', current='%s']",
-           this, storedOrigin.get(), currentOrigin.get()));
+          ("Rejecting child-written alt-data due to principal or remote type "
+           "mismatch [channel=%p, stored='%s' from '%s', current='%s' from "
+           "'%s']",
+           this, storedOrigin.get(), altDataRemoteType.get(),
+           currentOrigin.get(), currentRemoteTypeString.get()));
       altDataType.Truncate();
     }
   }
@@ -5956,6 +6005,8 @@ nsresult nsHttpChannel::OpenCacheInputStream(nsICacheEntry* cacheEntry,
 
       if (deliverAltData) {
         stream = altData;
+      } else {
+        mAltDataInputStream = std::move(altData);
       }
     }
   }
@@ -6097,6 +6148,12 @@ nsresult nsHttpChannel::ReadFromCache(void) {
   rv = mCachePump->AsyncRead(this);
   if (NS_FAILED(rv)) return rv;
 
+  // Performance timing uses this as responseStart for every cache hit; keep
+  // an earlier value set by the caller, e.g. when a prefetch completed.
+  if (mCacheReadStart.IsNull()) {
+    mCacheReadStart = TimeStamp::Now();
+  }
+
   uint32_t suspendCount = mSuspendCount;
   if (LoadAsyncResumePending()) {
     LOG(
@@ -6120,7 +6177,7 @@ void nsHttpChannel::CloseCacheEntry(bool doomOnFailure) {
 
   LOG(("nsHttpChannel::CloseCacheEntry [this=%p] mStatus=%" PRIx32
        " CacheEntryIsWriteOnly=%x",
-       this, static_cast<uint32_t>(static_cast<nsresult>(mStatus)),
+       this, static_cast<uint32_t>(mStatus.load()),
        LoadCacheEntryIsWriteOnly()));
 
   // If we have begun to create or replace a cache entry, and that cache
@@ -6249,6 +6306,7 @@ nsresult nsHttpChannel::InitCacheEntry() {
          "recreating cache entry\n"));
     // clean the altData cache and reset this to avoid wrong content length
     mAvailableCachedAltDataType.Truncate();
+    mAltDataInputStream = nullptr;
     StoreDeliveringAltData(false);
 
     nsCOMPtr<nsICacheEntry> currentEntry;
@@ -6454,6 +6512,24 @@ nsresult nsHttpChannel::UpdateCacheEntryHeaders(nsICacheEntry* entry,
   // Indicate we have successfully finished setting metadata on the cache
   // entry.
   return entry->MetaDataReady();
+}
+
+bool nsHttpChannel::IsReadableForDictionaries(bool aCheckResponse) {
+  ExtContentPolicyType type = mLoadInfo->GetExternalContentPolicyType();
+  // Navigations are never opaque, even though cross-origin subdocument loads
+  // get opaque tainting in Gecko.
+  if (type == ExtContentPolicy::TYPE_DOCUMENT ||
+      type == ExtContentPolicy::TYPE_SUBDOCUMENT) {
+    return true;
+  }
+  LoadTainting tainting = mLoadInfo->GetTainting();
+  if (tainting == LoadTainting::Opaque) {
+    return false;
+  }
+  if (aCheckResponse && tainting == LoadTainting::CORS) {
+    return PerformCORSCheck();
+  }
+  return true;
 }
 
 bool nsHttpChannel::ParseDictionary(nsICacheEntry* aEntry,
@@ -7446,7 +7522,12 @@ nsresult nsHttpChannel::CancelInternal(nsresult status) {
 
   mEarlyHintObserver = nullptr;
   mWebTransportSessionEventListener = nullptr;
-  mCanceled = true;
+  {
+    // Waits for an OnCacheEntryCheck in flight on the cache I/O thread; once
+    // we're canceled, the abort path reads the state it would write.
+    MutexAutoLock lock(mCacheWaitLock);
+    mCanceled = true;
+  }
   mStatus = NS_FAILED(status) ? status : NS_ERROR_ABORT;
 
   // If ORB blocked this response, doom the entry that was committed to the
@@ -7519,6 +7600,7 @@ nsresult nsHttpChannel::CancelInternal(nsresult status) {
   if (mProxyRequest) mProxyRequest->Cancel(status);
   CancelNetworkRequest(status);
   mCacheInputStream.CloseAndRelease();
+  mAltDataInputStream = nullptr;
   if (mCachePump) mCachePump->Cancel(status);
   if (mAuthProvider) mAuthProvider->Cancel(status);
   if (mPreflightChannel) mPreflightChannel->Cancel(status);
@@ -7942,6 +8024,12 @@ void nsHttpChannel::AsyncOpenFinal(TimeStamp aTimeStamp) {
     mAsyncOpenTime = aTimeStamp;
   }
 
+  // A completed prefetch's response was there before the navigation started.
+  if (mLoadInfo->GetActivatedFromNavigationalPrefetch() &&
+      mCacheReadStart.IsNull()) {
+    mCacheReadStart = mAsyncOpenTime;
+  }
+
   // Remember we have Authorization header set here.  We need to check on it
   // just once and early, AsyncOpen is the best place.
   StoreCustomAuthHeader(mRequestHead.HasHeader(nsHttp::Authorization));
@@ -8156,6 +8244,12 @@ nsresult nsHttpChannel::BeginConnect() {
         connInfo =
             new nsHttpConnectionInfo(host, port, "h3"_ns, mUsername, proxyInfo,
                                      originAttributes, isHttps, true, true);
+        // WebTransport over HTTP/2 is not fully implemented, so don't let the
+        // session fall back to a TCP connection.
+        if (!StaticPrefs::network_webtransport_http2_enabled()) {
+          connInfo =
+              connInfo->Mutate().SetHttp3Policy(Http3Policy::Only).Finalize();
+        }
       }
       wtconSettings->GetDedicated(&dedicated);
       if (dedicated) {
@@ -8586,25 +8680,9 @@ nsHttpChannel::SetChannelIsForDownload(bool aChannelIsForDownload) {
   return HttpBaseChannel::SetChannelIsForDownload(aChannelIsForDownload);
 }
 
-base::ProcessId nsHttpChannel::ProcessId() {
-  nsCOMPtr<nsIParentChannel> parentChannel;
-  NS_QueryNotificationCallbacks(this, parentChannel);
-  if (RefPtr<HttpChannelParent> httpParent = do_QueryObject(parentChannel)) {
-    return httpParent->OtherPid();
-  }
-  if (RefPtr<DocumentLoadListener> docParent = do_QueryObject(parentChannel)) {
-    return docParent->OtherPid();
-  }
-  return base::GetCurrentProcId();
-}
-
 auto nsHttpChannel::AttachStreamFilter() -> RefPtr<ChildEndpointPromise> {
   LOG(("nsHttpChannel::AttachStreamFilter [this=%p]", this));
   MOZ_ASSERT(!LoadOnStartRequestCalled());
-
-  if (!ProcessId()) {
-    return ChildEndpointPromise::CreateAndReject(false, __func__);
-  }
 
   nsCOMPtr<nsIParentChannel> parentChannel;
   NS_QueryNotificationCallbacks(this, parentChannel);
@@ -8615,6 +8693,9 @@ auto nsHttpChannel::AttachStreamFilter() -> RefPtr<ChildEndpointPromise> {
   // here until CallOnStartRequest, and attach the StreamFilter before the
   // multipart handler (in the parent process!) if applicable.
   if (RefPtr<DocumentLoadListener> docParent = do_QueryObject(parentChannel)) {
+    if (!docParent->GetContentParent()) {
+      return ChildEndpointPromise::CreateAndReject(false, __func__);
+    }
     StreamFilterRequest* request = mStreamFilterRequests.AppendElement();
     request->mPromise = new ChildEndpointPromise::Private(__func__);
     return request->mPromise;
@@ -8763,7 +8844,7 @@ nsHttpChannel::OnProxyAvailable(nsICancelable* request, nsIChannel* channel,
   LOG(("nsHttpChannel::OnProxyAvailable [this=%p pi=%p status=%" PRIx32
        " mStatus=%" PRIx32 "]\n",
        this, pi, static_cast<uint32_t>(status),
-       static_cast<uint32_t>(static_cast<nsresult>(mStatus))));
+       static_cast<uint32_t>(mStatus.load())));
   mProxyRequest = nullptr;
 
   nsresult rv;
@@ -8777,48 +8858,34 @@ nsHttpChannel::OnProxyAvailable(nsICancelable* request, nsIChannel* channel,
     mProxyInfo = pi;
 
     if (mProxyInfo) {
-      nsAutoCStringN<8> type;
-      mProxyInfo->GetType(type);
-      uint32_t flags = 0;
-      mProxyInfo->GetFlags(&flags);
-
-      if (type.EqualsLiteral("socks")) {
-        if (flags & nsIProxyInfo::TRANSPARENT_PROXY_RESOLVES_HOST) {
-          glean::networking::proxy_info_type
-              .EnumGet(glean::networking::ProxyInfoTypeLabel::eSocks5h)
-              .Add(1);
-        } else {
-          glean::networking::proxy_info_type
-              .EnumGet(glean::networking::ProxyInfoTypeLabel::eSocks5)
-              .Add(1);
-        }
-      } else if (type.EqualsLiteral("socks4")) {
-        if (flags & nsIProxyInfo::TRANSPARENT_PROXY_RESOLVES_HOST) {
-          glean::networking::proxy_info_type
-              .EnumGet(glean::networking::ProxyInfoTypeLabel::eSocks4a)
-              .Add(1);
-        } else {
-          glean::networking::proxy_info_type
-              .EnumGet(glean::networking::ProxyInfoTypeLabel::eSocks4)
-              .Add(1);
-        }
-      } else if (type.EqualsLiteral("http")) {
-        glean::networking::proxy_info_type
-            .EnumGet(glean::networking::ProxyInfoTypeLabel::eHttp)
-            .Add(1);
-      } else if (type.EqualsLiteral("https")) {
-        glean::networking::proxy_info_type
-            .EnumGet(glean::networking::ProxyInfoTypeLabel::eHttps)
-            .Add(1);
-      } else if (type.EqualsLiteral("direct")) {
-        glean::networking::proxy_info_type
-            .EnumGet(glean::networking::ProxyInfoTypeLabel::eDirect)
-            .Add(1);
-      } else {
-        glean::networking::proxy_info_type
-            .EnumGet(glean::networking::ProxyInfoTypeLabel::eUnknown)
-            .Add(1);
+      glean::networking::ProxyInfoTypeLabel label;
+      switch (GetProxyTypeHelper(mProxyInfo)) {
+        case nsIHttpChannelInternal::PROXY_TYPE_DIRECT:
+          label = glean::networking::ProxyInfoTypeLabel::eDirect;
+          break;
+        case nsIHttpChannelInternal::PROXY_TYPE_HTTP:
+          label = glean::networking::ProxyInfoTypeLabel::eHttp;
+          break;
+        case nsIHttpChannelInternal::PROXY_TYPE_HTTPS:
+          label = glean::networking::ProxyInfoTypeLabel::eHttps;
+          break;
+        case nsIHttpChannelInternal::PROXY_TYPE_SOCKS4:
+          label = glean::networking::ProxyInfoTypeLabel::eSocks4;
+          break;
+        case nsIHttpChannelInternal::PROXY_TYPE_SOCKS4A:
+          label = glean::networking::ProxyInfoTypeLabel::eSocks4a;
+          break;
+        case nsIHttpChannelInternal::PROXY_TYPE_SOCKS5:
+          label = glean::networking::ProxyInfoTypeLabel::eSocks5;
+          break;
+        case nsIHttpChannelInternal::PROXY_TYPE_SOCKS5H:
+          label = glean::networking::ProxyInfoTypeLabel::eSocks5h;
+          break;
+        default:
+          label = glean::networking::ProxyInfoTypeLabel::eUnknown;
+          break;
       }
+      glean::networking::proxy_info_type.EnumGet(label).Add(1);
     }
   }
 
@@ -9356,7 +9423,7 @@ nsHttpChannel::OnStartRequest(nsIRequest* request) {
 
   LOG(("nsHttpChannel::OnStartRequest [this=%p request=%p status=%" PRIx32
        "]\n",
-       this, request, static_cast<uint32_t>(static_cast<nsresult>(mStatus))));
+       this, request, static_cast<uint32_t>(mStatus.load())));
 
   RecordOnStartTelemetry(mStatus, IsNavigation());
 
@@ -9441,6 +9508,17 @@ nsHttpChannel::OnStartRequest(nsIRequest* request) {
     mResponseHead =
         mTransaction->TakeResponseHeadAndConnInfo(getter_AddRefs(connInfo));
     mSupportsHTTP3 = mTransaction->GetSupportsHTTP3();
+    if (connInfo) {
+      nsIHttpChannelInternal::ProxyType proxyType =
+          GetProxyTypeHelper(connInfo->ProxyInfo());
+      // A MASQUE proxy can also be reached over TCP, when the HTTP/3
+      // connection to it fails or loses the Happy Eyeballs race.
+      if (proxyType == nsIHttpChannelInternal::PROXY_TYPE_MASQUE &&
+          !mTransaction->IsTunnelOverHttp3()) {
+        proxyType = nsIHttpChannelInternal::PROXY_TYPE_HTTPS;
+      }
+      mProxyType = Some(proxyType);
+    }
     // the response head may be null if the transaction was cancelled.  in
     // which case we just need to call OnStartRequest/OnStopRequest.
     if (mResponseHead) {
@@ -10275,7 +10353,7 @@ nsHttpChannel::OnStopRequest(nsIRequest* request, nsresult status) {
     // keep the connection around after the transaction is finished.
     //
     LOG(("  mAuthRetryPending=%d, status=%" PRIx32 ", sticky conn cap=%d",
-         static_cast<bool>(mAuthRetryPending), static_cast<uint32_t>(status),
+         mAuthRetryPending.load(), static_cast<uint32_t>(status),
          mCaps & NS_HTTP_STICKY_CONNECTION));
     // We must check caps for stickinness also on the transaction because it
     // might have been updated by the transaction itself during inspection of
@@ -11162,6 +11240,12 @@ nsHttpChannel::GetPreferCacheLoadOverBypass(bool* aPreferCacheLoadOverBypass) {
   return NS_OK;
 }
 
+nsresult nsHttpChannel::SetNavigationalPrefetchCacheURI(nsIURI* aURI) {
+  ENSURE_CALLED_BEFORE_ASYNC_OPEN();
+  mNavigationalPrefetchCacheURI = aURI;
+  return NS_OK;
+}
+
 NS_IMETHODIMP
 nsHttpChannel::PreferAlternativeDataType(
     const nsACString& aType, const nsACString& aContentType,
@@ -11278,14 +11362,10 @@ nsHttpChannel::GetAlternativeDataInputStream(nsIInputStream** aInputStream) {
   NS_ENSURE_ARG_POINTER(aInputStream);
 
   *aInputStream = nullptr;
-
-  nsCOMPtr<nsICacheEntry> cacheEntry =
-      mCacheEntry ? mCacheEntry : mAltDataCacheEntry;
-  if (!mAvailableCachedAltDataType.IsEmpty() && cacheEntry) {
-    nsresult rv = cacheEntry->OpenAlternativeInputStream(
-        mAvailableCachedAltDataType, aInputStream);
-    NS_ENSURE_SUCCESS(rv, rv);
+  if (!mAltDataInputStream) {
+    return NS_ERROR_NOT_AVAILABLE;
   }
+  mAltDataInputStream.forget(aInputStream);
   return NS_OK;
 }
 

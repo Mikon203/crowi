@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
 const lazy = XPCOMUtils.declareLazy({
@@ -112,6 +113,9 @@ const SUGGEST_PREFS = Object.freeze({
 
       // EU expansion in 157 (bug 2066294)
       ...REGION_LOCALE_DEFAULTS_EU_157_BOOLEAN,
+
+      // CA expansion in 162 (bug 2090434)
+      CA: [null, true],
     },
   },
   "quicksuggest.online.available": {
@@ -144,6 +148,9 @@ const SUGGEST_PREFS = Object.freeze({
           ]
         )
       ),
+
+      // CA expansion in 162 (bug 2090434)
+      CA: [null, SETTINGS_UI.OFFLINE_ONLY],
     },
   },
   "suggest.quicksuggest.all": {
@@ -157,6 +164,9 @@ const SUGGEST_PREFS = Object.freeze({
 
       // EU expansion in 157 (bug 2066294)
       ...REGION_LOCALE_DEFAULTS_EU_157_BOOLEAN,
+
+      // CA expansion in 162 (bug 2090434)
+      CA: [null, true],
     },
   },
   "suggest.quicksuggest.sponsored": {
@@ -171,6 +181,9 @@ const SUGGEST_PREFS = Object.freeze({
 
       // EU expansion in 157 (bug 2066294)
       ...REGION_LOCALE_DEFAULTS_EU_157_BOOLEAN,
+
+      // CA expansion in 162 (bug 2090434)
+      CA: [EN_LOCALES, true],
     },
   },
 
@@ -193,6 +206,9 @@ const SUGGEST_PREFS = Object.freeze({
 
       // EU expansion in 157 (bug 2066294)
       ...REGION_LOCALE_DEFAULTS_EU_157_BOOLEAN,
+
+      // CA expansion in 162 (bug 2090434)
+      CA: [EN_LOCALES, true],
     },
   },
   "flightStatus.featureGate": {
@@ -226,7 +242,8 @@ const SUGGEST_PREFS = Object.freeze({
   },
   "temporal.featureGate": {
     defaultValues: {
-      US: [EN_LOCALES, false],
+      CA: [EN_LOCALES, AppConstants.NIGHTLY_BUILD],
+      US: [EN_LOCALES, AppConstants.NIGHTLY_BUILD],
     },
   },
   "weather.featureGate": {
@@ -249,6 +266,9 @@ const SUGGEST_PREFS = Object.freeze({
 
       // EU expansion in 157 (bug 2066294)
       ...REGION_LOCALE_DEFAULTS_EU_157_BOOLEAN,
+
+      // CA expansion in 162 (bug 2090434)
+      CA: [null, true],
     },
   },
   "yelp.featureGate": {

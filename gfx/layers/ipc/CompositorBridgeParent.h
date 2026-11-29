@@ -132,7 +132,7 @@ class CompositorBridgeParentBase : public PCompositorBridgeParent,
   virtual void ObserveLayersUpdate(LayersId aLayersId, bool aActive) = 0;
 
   // HostIPCAllocator
-  base::ProcessId GetChildProcessId() override;
+  GeckoChildID GetChildID() override;
   dom::ContentParentId GetContentId() override;
   void NotifyNotUsed(PTextureParent* aTexture,
                      uint64_t aTransactionId) override;
@@ -207,7 +207,7 @@ class CompositorBridgeParentBase : public PCompositorBridgeParent,
       const LayersId& id, const LayersId& embedderId,
       CompositorOptions* compositorOptions) = 0;
   virtual mozilla::ipc::IPCResult RecvMapAndNotifyChildCreated(
-      const LayersId& id, const LayersId& embedderId, const ProcessId& owner,
+      const LayersId& id, const LayersId& embedderId, const GeckoChildID& owner,
       CompositorOptions* compositorOptions) = 0;
   virtual mozilla::ipc::IPCResult RecvNotifyChildRecreated(
       const LayersId& id, const LayersId& embedderId,
@@ -254,10 +254,10 @@ class CompositorBridgeParent final : public CompositorBridgeParentBase {
   void InitSameProcess(widget::CompositorWidget* aWidget,
                        const LayersId& aLayerTreeId);
 
-#ifdef XP_MACOSX
-  // macOS platform-specific initdata uses move semantics, which
-  // changes the method signature. Other platforms don't need to
-  // override the existing method.
+#if defined(XP_MACOSX) || defined(MOZ_WAYLAND)
+  // macOS and wayland initdata uses move semantics, which change
+  // the method signature. Other platforms don't need to override
+  // the existing method.
   mozilla::ipc::IPCResult RecvPCompositorWidgetConstructor(
       PCompositorWidgetParent* actor,
       CompositorWidgetInitData&& aInitData) override;
@@ -273,7 +273,7 @@ class CompositorBridgeParent final : public CompositorBridgeParentBase {
       CompositorOptions* aOptions) override;
   mozilla::ipc::IPCResult RecvMapAndNotifyChildCreated(
       const LayersId& aChild, const LayersId& aEmbedderId,
-      const base::ProcessId& aPid, CompositorOptions* aOptions) override;
+      const GeckoChildID& aChildID, CompositorOptions* aOptions) override;
   mozilla::ipc::IPCResult RecvNotifyChildRecreated(
       const LayersId& aChild, const LayersId& aEmbedderId,
       CompositorOptions* aOptions) override;

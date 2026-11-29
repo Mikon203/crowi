@@ -5,16 +5,18 @@
 package org.mozilla.fenix.home.sports.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.mozilla.fenix.home.sports.Match
 import org.mozilla.fenix.home.sports.MatchCard
 import org.mozilla.fenix.home.sports.MatchStatus
 import org.mozilla.fenix.home.sports.SportCardErrorState
 import org.mozilla.fenix.home.sports.SportsCardType
+import org.mozilla.fenix.home.sports.Team
 
 class SportsWidgetPagesTest {
     private val pastCard = card(1L, MatchStatus.Final)
-    private val liveCard = card(2L, MatchStatus.Live(period = "2H", clock = "67"))
+    private val liveCard = card(2L, MatchStatus.Live(clock = "67"))
     private val upcomingCard = card(3L)
     private val matchweek = listOf(pastCard, liveCard, upcomingCard)
 
@@ -24,6 +26,7 @@ class SportsWidgetPagesTest {
 
         assertEquals(List(3) { SportsCardType.MATCH }, pages.pages.map { it.type })
         assertEquals(matchweek.map { it.pageKey }, pages.pages.map { it.key })
+        assertEquals(matchweek.map { it.label }, pages.pages.map { it.label })
     }
 
     @Test
@@ -80,6 +83,7 @@ class SportsWidgetPagesTest {
 
         assertEquals(listOf(SportsCardType.ERROR_RESULTS_LOAD_FAILED), pages.pages.map { it.type })
         assertEquals(SportsCardType.ERROR_RESULTS_LOAD_FAILED, pages.openedPage.type)
+        assertNull(pages.openedPage.label)
     }
 
     @Test
@@ -111,8 +115,8 @@ class SportsWidgetPagesTest {
                         globalEventId = globalEventId,
                         date = "Oct 10",
                         time = "3:00 PM",
-                        home = null,
-                        away = null,
+                        home = Team(name = "Team A", id = 1L, iconUrl = "https://example.com/a.png"),
+                        away = Team(name = "Team B", id = 2L, iconUrl = "https://example.com/b.png"),
                         matchStatus = matchStatus,
                     )
                 ),
@@ -124,6 +128,6 @@ class SportsWidgetPagesTest {
             matchCards = matchCards,
             errorState = errorState,
             onRefresh = {},
-            onMatchClicked = { _, _, _ -> },
+            onMatchClicked = {},
         )
 }

@@ -181,6 +181,10 @@ class DocumentLoadListener : public nsIInterfaceRequestor,
                            nsDocShellLoadState* aLoadState,
                            bool aSetNavigating);
 
+  static uint32_t SecurityFlagsForLoadInfo(nsDocShellLoadState*);
+  static uint32_t EffectiveSandboxFlags(uint32_t aBaseSandboxFlags,
+                                        nsSecurityFlags);
+
   // Creates a DocumentLoadListener directly in the parent process and opens it,
   // without needing an existing DocumentChannel.
   // If successful, aLoadState will be given a SpeculativeListener, which will
@@ -268,10 +272,6 @@ class DocumentLoadListener : public nsIInterfaceRequestor,
   // The content process corresponding to this DocumentLoadListener, or nullptr
   // if connected to the parent process.
   dom::ContentParent* GetContentParent() const { return mContentParent; }
-
-  // The process id of the content process that we are being called from
-  // or 0 initiated from a parent process load.
-  base::ProcessId OtherPid() const;
 
   [[nodiscard]] RefPtr<ChildEndpointPromise> AttachStreamFilter();
 

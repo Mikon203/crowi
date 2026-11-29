@@ -642,7 +642,7 @@ static bool GenerateInterpEntry(MacroAssembler& masm, const FuncExport& fe,
   static_assert(CodeAlignment >= sizeof(uintptr_t));
   MOZ_ASSERT_IF(!masm.oom(), masm.currentOffset() >= sizeof(uintptr_t));
 
-  offsets->begin = masm.currentOffset();
+  offsets->begin = masm.indirectTarget(TargetKind::Call).offset();
 
   // Save the return address if it wasn't already saved by the call insn.
 #ifdef JS_USE_LINK_REGISTER
@@ -1223,7 +1223,7 @@ static bool GenerateJitEntry(MacroAssembler& masm, size_t funcExportIndex,
         masm.convertValueToWasmAnyRef(src, target, scratchF, &fail);
         masm.jump(&join);
         masm.bind(&fail);
-        masm.breakpoint();
+        masm.crash();
         masm.bind(&join);
         GenPrintPtr(DebugChannel::Function, masm, target);
         if (isStackArg) {
@@ -2127,7 +2127,7 @@ static bool GenerateImportInterpExit(MacroAssembler& masm, const FuncImport& fi,
       case ValType::V128:
         // Note, CallImport_Rtt/V128 currently always throws, so we should never
         // reach this point.
-        masm.breakpoint();
+        masm.crash();
         break;
       case ValType::F32:
         masm.loadFloat32(argv, ReturnFloat32Reg);
@@ -2350,7 +2350,7 @@ static bool GenerateImportJitExit(MacroAssembler& masm,
         break;
       case ValType::V128:
         // Unreachable as callImport should not call the stub.
-        masm.breakpoint();
+        masm.crash();
         break;
       case ValType::F32:
         masm.convertValueToFloat32(JSReturnOperand, ReturnFloat32Reg,
@@ -2916,7 +2916,7 @@ bool wasm::GenerateContBaseFrameStub(jit::MacroAssembler& masm,
   masm.haltingAlign(CodeAlignment);
   masm.setFramePushed(0);
 
-  offsets->begin = masm.currentOffset();
+  offsets->begin = masm.indirectTarget(TargetKind::Jump).offset();
 
   Register scratch1 = ABINonArgReg0;
   Register scratch2 = ABINonArgReg1;
@@ -3047,7 +3047,7 @@ bool wasm::GenerateContBaseFrameStub(jit::MacroAssembler& masm,
   // funcref's instance (see ContStack::prepare), so call it directly. Nothing
   // below uses the instance after the call, so the call is marked slow without
   // restoring it: a cross-instance return_call from the callee then collapses
-  // its frame without a hidden return_call trampoline frame.
+  // its frame instead of making a regular call.
 #  ifdef DEBUG
   Label sameInstance;
   masm.branchPtr(
@@ -3173,7 +3173,7 @@ bool wasm::GenerateContBaseFrameStub(jit::MacroAssembler& masm,
   wasm::EmitSwitchStack(masm, scratch1, scratch2, scratch3, scratch4);
 
   // We should never reach here.
-  masm.breakpoint();
+  masm.crash();
 
   return FinishOffsets(masm, offsets);
 }
@@ -3704,7 +3704,7 @@ bool wasm::GenerateProvisionalLazyJitEntryStub(MacroAssembler& masm,
                                                Offsets* offsets) {
   AssertExpectedSP(masm);
   masm.setFramePushed(0);
-  offsets->begin = masm.currentOffset();
+  offsets->begin = masm.indirectTarget(TargetKind::Call).offset();
 
 #ifdef JS_CODEGEN_ARM64
   // Unaligned ABI calls require SP+PSP, but our mode here is SP-only
@@ -3728,7 +3728,7 @@ bool wasm::GenerateProvisionalLazyJitEntryStub(MacroAssembler& masm,
   masm.popReturnAddress();
 #endif
 
-  masm.jump(ReturnReg);
+  masm.tailJump(ReturnReg);
 
 #ifdef JS_CODEGEN_ARM64
   // Undo the SP+PSP mode

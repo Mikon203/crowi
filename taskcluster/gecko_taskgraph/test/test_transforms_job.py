@@ -13,6 +13,7 @@ from copy import deepcopy
 import pytest
 from mozunit import main
 from taskgraph.config import load_graph_config
+from taskgraph.task import Task
 from taskgraph.transforms.base import TransformConfig
 
 from gecko_taskgraph import GECKO
@@ -132,6 +133,52 @@ def test_use_gradle(transform):
     }
 
 
+def test_use_fetches_toolchain_artifact():
+    toolchain = Task(
+        kind="toolchain",
+        label="toolchain-linux64-android-gradle-dependencies",
+        attributes={
+            "toolchain-artifact": "public/build/android-gradle-dependencies.tar.zst"
+        },
+        task={},
+    )
+    config = FakeTransformConfig(kind_dependencies_tasks={toolchain.label: toolchain})
+    task = {
+        "label": "fake-kind-task",
+        "attributes": {},
+        "fetches": {
+            "toolchain": [
+                "linux64-android-gradle-dependencies",
+                {
+                    "name": "linux64-android-gradle-dependencies",
+                    "artifact": "public/build/gradle-user-home-seed.tar.zst",
+                    "extract": False,
+                    "dest": "seed",
+                    "verify-hash": True,
+                },
+            ]
+        },
+    }
+
+    (result,) = job.use_fetches(config, [task])
+
+    assert result["dependencies"] == {toolchain.label: toolchain.label}
+    assert json.loads(result["worker"]["env"]["MOZ_FETCHES"]["task-reference"]) == [
+        {
+            "artifact": "public/build/android-gradle-dependencies.tar.zst",
+            "extract": True,
+            "task": f"<{toolchain.label}>",
+        },
+        {
+            "artifact": "public/build/gradle-user-home-seed.tar.zst",
+            "dest": "seed",
+            "extract": False,
+            "task": f"<{toolchain.label}>",
+            "verify-hash": True,
+        },
+    ]
+
+
 @pytest.mark.parametrize(
     "worker_os,worker_type,expected",
     [
@@ -160,6 +207,7 @@ def test_use_gradle(transform):
         pytest.param("linux", "b-linux-docker-amd", "linux64", id="linux-x64"),
         pytest.param("windows", "b-win-aarch64", "win64", id="windows-arm"),
         pytest.param("windows", "b-win2022", "win64", id="windows-x64"),
+        pytest.param("windows", "b-win2025", "win64", id="windows2025-x64"),
     ],
 )
 def test_get_platform(worker_os, worker_type, expected):
@@ -208,8 +256,8 @@ def test_generic_worker_run_task_resource_monitor(
         assert worker["env"]["RUN_TASK_STARTUP_HOOK"] == "run_task_resource_monitor.py"
     else:
         assert "RUN_TASK_STARTUP_HOOK" not in worker["env"]
-    assert mounts["./mozsystemmonitor/resourcemonitor.py"]["content"]["url"].endswith(
-        "/public/resourcemonitor.py"
+    assert mounts["./mozsystemmonitor/basemonitor.py"]["content"]["url"].endswith(
+        "/public/basemonitor.py"
     )
     deps = {
         path.rsplit("/", 1)[1]: mount

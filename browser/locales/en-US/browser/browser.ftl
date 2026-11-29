@@ -18,10 +18,10 @@ browser-main-private-window-title = { PLATFORM() ->
 browser-main-private-suffix-for-content = Private Browsing
 
 # The non-variable portion of this MUST match the translation of
-# "PRIVATE_BROWSING_SHORTCUT_TITLE" in custom.properties
+# "private-browsing-shortcut-title" in installer/custom.ftl
 private-browsing-shortcut-text-2 = { -brand-shortcut-name } Private Browsing
 
-# This MUST match the translation of "BRIEF_APP_DESC" in custom.properties
+# This MUST match the translation of "brief-app-desc" in installer/custom.ftl
 browser-shortcut-description = Fast and private web browsing
 
 ##
@@ -108,9 +108,12 @@ urlbar-result-menu-manage-firefox-suggest2 = Manage { -firefox-suggest-brand-nam
 # user tell Firefox that the location is not accurate. Typically the location
 # will be a city name, or a city name combined with the name of its parent
 # administrative division (e.g., a province, prefecture, or state).
-urlbar-result-menu-report-inaccurate-location2 = Report inaccurate location
-urlbar-result-menu-show-less-frequently2 = Show less frequently
-urlbar-result-menu-dont-show-weather-suggestions2 = Don’t show weather suggestions
+urlbar-result-menu-report-inaccurate-location3 = Report inaccurate location
+    .accesskey = R
+urlbar-result-menu-show-less-frequently3 = Show less frequently
+    .accesskey = f
+urlbar-result-menu-dont-show-weather-suggestions3 = Don’t show weather suggestions
+    .accesskey = n
 
 # Shown in the urlbar input field context menu to dismiss an adaptive autofill
 # suggestion.
@@ -130,10 +133,6 @@ urlbar-splitbutton-dropmarker =
 # A message shown in the urlbar when the user submits feedback on a suggestion
 # (e.g., it shows an inaccurate location, it's shown too often, etc.).
 urlbar-feedback-acknowledgment = Thanks for your feedback
-
-# A message shown in the urlbar when the user dismisses weather suggestions.
-# Weather suggestions won't be shown at all anymore.
-urlbar-dismissal-acknowledgment-weather = Thanks for your feedback. You won’t see weather suggestions anymore.
 
 ## Prompts users to use the Urlbar when they open a new tab or visit the
 ## homepage of their default search engine.
@@ -270,8 +269,9 @@ search-one-offs-add-engine =
     .aria-label = Add search engine “{ $engineName }”
 # When more than 5 engines are offered by a web page, they are grouped in a
 # submenu using this as its label.
-search-one-offs-add-engine-menu =
+search-one-offs-add-engine-menu2 =
     .label = Add search engine
+    .accesskey = h
 
 ## Local search mode one-off buttons
 ## Variables:
@@ -649,6 +649,12 @@ urlbar-page-action-button =
 urlbar-revert-button =
   .tooltiptext = Show the address in the Location Bar
 
+# Title of address bar results for bookmark keyword searches.
+# Variables:
+#  $domain (String): The domain name of the bookmark.
+#  $searchTerms (String): The search terms the user is typing. Never empty.
+urlbar-result-bookmark-keyword-search = { $domain }: { $searchTerms }
+
 ## Action text shown in urlbar results, usually appended after the search
 ## string or the url, like "result value - action text".
 
@@ -809,18 +815,12 @@ urlbar-result-realtime-opt-in-dismiss = Dismiss
 urlbar-result-realtime-opt-in-dismiss-all2 = Don’t show these suggestions
 
 # This string is shown in the result menu.
-urlbar-result-menu-dont-show-market2 = Don’t show market suggestions
-
-# A message that replaces a result when the user dismisses Market suggestions.
-urlbar-result-dismissal-acknowledgment-market = Thanks for your feedback. You won’t see market suggestions anymore.
+urlbar-result-menu-dont-show-market3 = Don’t show market suggestions
+    .accesskey = n
 
 # This a11y label is read by screen readers when an item in the row is selected.
 urlbar-result-aria-group-market =
   .aria-label = Stock market suggestions
-
-# A message that replaces a result when the user dismisses all suggestions of a
-# particular type.
-urlbar-result-dismissal-acknowledgment-all = Thanks for your feedback. You won’t see these suggestions anymore.
 
 ## These strings are used for suggestions of important dates in the urlbar.
 
@@ -868,6 +868,72 @@ urlbar-result-dates-today = { $name } · Today
 # Variables:
 #   $name (string) - The name of the event.
 urlbar-result-dates-ends-today = { $name } · Ends today
+
+## These strings are used for flight status suggestions in the urlbar.
+## The flight status suggestions shows the flight time, origin and destination
+## and the status like delayed, etc.
+
+# This string is shown in the result menu.
+urlbar-result-menu-dont-show-flight-status = Don’t show flight status suggestions
+    .accesskey = n
+
+urlbar-result-flight-status-status-ontime = On time
+urlbar-result-flight-status-status-inflight = In flight
+urlbar-result-flight-status-status-arrived = Arrived
+urlbar-result-flight-status-status-cancelled = Cancelled
+# Example: Delayed until 5:50pm
+# Variables:
+#   $departureEstimatedTime (string) - The estimated departure time.
+urlbar-result-flight-status-status-delayed =
+    Delayed until { $departureEstimatedTime }
+# Example: 30 min left
+# Variables:
+#   $timeLeft (string) - Localized duration string, e.g., "1 hr, 30 min"
+urlbar-result-flight-status-time-left = { $timeLeft } left
+# Example: Los Angeles (LAX)
+# Variables:
+#   $city (string) - The city of the airport.
+#   $code (string) - The code of the airport.
+urlbar-result-flight-status-airport = { $city } ({ $code })
+# Example: AC 8170, Air Canada
+# Variables:
+#   $flightNumber (string) - The flight number.
+#   $airlineName (string) - The airline name.
+urlbar-result-flight-status-flight-number-with-airline = { $flightNumber }, { $airlineName }
+
+# This accessibility label is read by screen readers when an item in the row is
+# selected.
+urlbar-result-aria-group-flight-status =
+  .aria-label = Flight status suggestions
+
+## These strings are used for sports suggestions in the urlbar. Sports
+## suggestions show team names, scores, game times, etc.
+
+# This string is shown for a scheduled future game. Please list $homeTeam before
+# $awayTeam so that the ordering of teams in the string matches the ordering of
+# the team icons in the suggestion UI. Without violating the team ordering,
+# please use your language's equivalent of "vs". "and" is another option.
+# Variables:
+#   $homeTeam (string) - Name of the home team.
+#   $awayTeam (string) - Name of the visiting team.
+urlbar-result-sports-team-names = { $homeTeam } vs { $awayTeam }
+
+# This string is shown when the game is today, in the near future, or in the
+# recent past.
+# Variables:
+#   $date (string) - Localized date string, e.g., "Today", "Oct 31"
+#   $time (string) - Localized time
+urlbar-result-sports-game-date-with-time = { $date } at { $time }
+
+urlbar-result-sports-status-live = Live
+urlbar-result-sports-status-final = Final
+urlbar-result-menu-dont-show-sports = Don’t show sports suggestions
+    .accesskey = n
+
+# This accessibility label is read by screen readers when an item in the row is
+# selected.
+urlbar-result-aria-group-sports =
+  .aria-label = Sports suggestions
 
 ## Strings used for buttons in the urlbar
 
@@ -990,6 +1056,12 @@ urlbar-group-quickactions =
 urlbar-group-recent-searches =
   .label = Recent Searches
 
+# A label shown above the Shortcuts aka Top Sites group in the urlbar results
+# if there's another result before that group. This should be consistent with
+# addressbar-locbar-shortcuts-option.
+urlbar-group-shortcuts =
+  .label = Shortcuts
+
 # The header shown above trending results.
 # Variables:
 #  $engine (String): the name of the search engine providing the trending suggestions
@@ -997,12 +1069,8 @@ urlbar-group-trending =
   .label = Trending on { $engine }
 
 # The result menu labels shown next to trending results.
-urlbar-result-menu-trending-dont-show2 = Don’t show trending searches
-  .accesskey = D
-
-# A message that replaces a result when the user dismisses all suggestions of a
-# particular type.
-urlbar-trending-dismissal-acknowledgment = Thanks for your feedback. You won’t see trending searches anymore.
+urlbar-result-menu-trending-dont-show3 = Don’t show trending searches
+    .accesskey = n
 
 ## Reader View toolbar buttons
 
@@ -1174,6 +1242,7 @@ qrcode-save-filename-with-domain-base = qrcode-{ $domain }
 
 qrcode-window-title = QR Code
 qrcode-dialog-title = QR Code
+qrcode-dialog-title-download-mobile = Download { -brand-product-name } for mobile
 qrcode-image =
     .aria-label = QR code
 qrcode-close-button =
@@ -1293,6 +1362,42 @@ plugin-crashed-notification-submit-button =
     .label = Submit a crash report
     .accesskey = S
 
+## Notification bar shown after the user chooses to visit a site flagged by Safe Browsing
+
+safebrowsing-deceptive-site-message = Deceptive Site!
+safebrowsing-reported-attack-site-message = Reported Attack Site!
+safebrowsing-reported-unwanted-site-message = Reported Unwanted Software Site!
+safebrowsing-reported-harmful-site-message = Reported Harmful Site!
+safebrowsing-get-me-out-of-here-button =
+    .label = Get me out of here!
+    .accesskey = G
+safebrowsing-not-a-deceptive-site-button =
+    .label = This isn’t a deceptive site…
+    .accesskey = D
+safebrowsing-not-an-attack-site-button =
+    .label = This isn’t an attack site…
+    .accesskey = A
+
+## Notification bar shown when a captive portal is blocking network access
+## and requires the user to log in before browsing.
+
+captive-portal-info-message = You must log in to this network before you can access the Internet.
+# Shown in all tabs except the login page tab. Clicking it shows the portal
+# login page tab.
+captive-portal-show-login-page-button =
+    .label = Open network login page
+
+## Notification bar shown when the user tries to visit a local host, but a
+## search page was already loaded for the given word by the time the DNS
+## request recognized it.
+## Variables:
+##   $hostName (String) - The recognized host (for example, “http://example/”).
+
+keyword-uri-fixup-message = Did you mean to go to { $hostName }?
+keyword-uri-fixup-go-to-button =
+    .label = Yes, take me to { $hostName }
+    .accesskey = Y
+
 ## Password save/update panel
 
 panel-save-update-username-2 =
@@ -1338,8 +1443,9 @@ menu-share-copy-links =
            *[other] Copy { $count } Links
         }
     .accesskey = L
-menu-share-windows =
+menu-share-windows2 =
     .label = More Options
+    .accesskey = M
 ui-tour-info-panel-close =
     .tooltiptext = Close
 
@@ -1710,8 +1816,19 @@ urlbar-trust-icon-trackers-blocked-longform-label = { $count ->
   *[other] { $count } trackers blocked
 }
 
+# Variables:
+#   $count (Number) - Number of trackers blocked on the current site.
+urlbar-trust-icon-trackers-blocked-tooltip = { $count ->
+  [one] { $count } tracker blocked on this site
+  *[other] { $count } trackers blocked on this site
+}
+urlbar-trust-icon-no-trackers-found-tooltip = No trackers found on this site
+urlbar-trust-icon-tracking-protection-off-tooltip = Tracking protection is off for this site
+
 trustpanel-etp-label-enabled = Enhanced Tracking Protection is on
 trustpanel-etp-label-disabled = Enhanced Tracking Protection is off
+
+trustpanel-etp-label-redesign = Enhanced Tracking Protection
 
 # Variables
 #  $host (String): the hostname of the site that is being displayed.
@@ -1725,6 +1842,10 @@ trustpanel-etp-toggle-off =
 trustpanel-etp-description-enabled = If something looks broken on this site, try turning off protections.
 trustpanel-etp-description-disabled = { -brand-product-name } thinks companies should follow you less. We block as many trackers as we can when you turn on protections.
 
+trustpanel-trackercount-label = Show trackers blocked in address bar
+trustpanel-trackercount-toggle =
+    .aria-label = Show trackers blocked in address bar
+
 trustpanel-connection-label-secure = Connection secure
 trustpanel-connection-label-insecure = Connection not secure
 
@@ -1737,7 +1858,10 @@ trustpanel-header-disabled = You turned off protections
 trustpanel-description-disabled = { -brand-product-name } is off-duty. We suggest turning protections back on.
 
 trustpanel-clear-cookies-button = Clear cookies and site data
+trustpanel-delete-site-data-button = Delete site data
+trustpanel-fix-site-issue-button = Fix site issue
 trustpanel-privacy-link = Privacy Settings
+trustpanel-manage-settings-button = Manage settings
 
 # Variables
 #  $host (String): the hostname of the site that is being displayed.
@@ -1751,12 +1875,29 @@ trustpanel-clear-cookies-subview-button-cancel = Cancel
 
 # Variables
 #  $host (String): the hostname of the site that is being displayed.
+trustpanel-clear-cookies-header-redesign =
+    .title = Delete site data for { $host }
+
+trustpanel-clear-cookies-description-redesign = You’ll be signed out of sites. It may clear shopping carts.
+
+# Variables
+#  $host (String): the hostname of the site that is being displayed.
 trustpanel-site-information-header =
     .title = Connection protections for { $host }
+
+# Variables
+#  $host (String): the hostname of the site that is being displayed.
+trustpanel-connection-info-header =
+    .title = Connection info for { $host }
+
+trustpanel-connection-secure = This site’s connection is secure.
+trustpanel-connection-not-secure = This site’s connection isn’t secure.
+trustpanel-connection-not-secure-description = Avoid entering info like passwords or credit cards to help protect them from being stolen.
 
 trustpanel-siteinformation-morelink = More site information
 
 trustpanel-blocker-see-all = See All
+trustpanel-blocker-see-trackers-button = See trackers
 
 # Variables
 #  $host (String): the hostname of the site that is being displayed.
@@ -1771,11 +1912,52 @@ trustpanel-blocker-section-header2 = { $count ->
   *[other] <span data-l10n-name="count">{ $count }</span> Trackers blocked on this site
 }
 trustpanel-blocker-description = { -brand-product-name } thinks companies should follow you less. So we block as many as we can.
+
+##  $count (String): the number of trackers blocked.
+
+trustpanel-blocker-section-header2-redesign = { $count ->
+  [one] { -brand-short-name } blocked <span data-l10n-name="count">{ $count }</span> tracker on this site
+  *[other] { -brand-short-name } blocked <span data-l10n-name="count">{ $count }</span> trackers on this site
+}
+trustpanel-blocker-description-redesign = These trackers were blocked from collecting info about your browsing.
+
+trustpanel-no-trackers-header-redesign = No trackers found on this site
+trustpanel-no-trackers-description-redesign = { -brand-short-name } checked for known trackers and didn’t find any.
+
+trustpanel-etp-off-description-redesign = Turn on protections and { -brand-short-name } will block known trackers from collecting info about your browsing.
+
 trustpanel-blocked-header = { -brand-product-name } blocked these things for you:
 trustpanel-tracking-header = { -brand-product-name } allowed these things so sites don’t break:
 trustpanel-tracking-description = Without trackers, some buttons, forms, and login fields might not work.
 trustpanel-insecure-section-header = Your connection isn’t secure
 trustpanel-insecure-description = The data you’re sending to this site isn’t encrypted. It could be viewed, stolen, or altered.
+
+# Title of the subview opened by trustpanel-fix-site-issue-button.
+trustpanel-site-issue-header =
+    .title = Site not working? Try these steps.
+# Shown when the user reports that the current site isn’t working. It
+# introduces a bulleted list of features (trustpanel-site-issue-step-*) that
+# can break sites: turning them off one at a time helps the user find out
+# whether one of them causes the problem.
+trustpanel-site-issue-steps-intro = Turn these off to see if it fixes the issue:
+trustpanel-report-broken-site-button = Report broken site
+trustpanel-report-broken-site-description = Your report helps us improve { -brand-short-name } for everyone.
+
+## Feature callout shown the first time the tracker count appears in the URL bar
+
+urlbar-trust-icon-tracker-count-callout-title = Privacy that works for you
+urlbar-trust-icon-tracker-count-callout-subtitle = { -brand-short-name } makes it harder for companies to keep tabs on you. Open the shield to see what trackers we blocked.
+
+## Items of the bulleted list introduced by trustpanel-site-issue-steps-intro.
+## Each one names a feature the user can turn off to check whether it causes
+## the site issue.
+
+trustpanel-site-issue-step-extensions = Extensions
+trustpanel-site-issue-step-vpn = Built-in VPN
+trustpanel-site-issue-step-etp = Enhanced Tracking Protection
+
+## Variables
+##  $count (String): the number of trackers blocked.
 
 trustpanel-list-label-tracking-cookies = { $count ->
   [one] { $count } Cross-site tracking cookie

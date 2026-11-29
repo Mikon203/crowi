@@ -10,6 +10,7 @@ import mozilla.components.lib.state.State
 import mozilla.components.lib.state.Store
 import mozilla.telemetry.glean.private.NoExtras
 import org.mozilla.fenix.GleanMetrics.AppMenu
+import org.mozilla.fenix.GleanMetrics.CustomizeMenu
 import org.mozilla.fenix.GleanMetrics.Events
 import org.mozilla.fenix.GleanMetrics.HomeMenu
 import org.mozilla.fenix.GleanMetrics.ReaderMode
@@ -30,6 +31,8 @@ class MenuTelemetryMiddleware<S : State, A : Action>(private val accessPoint: Me
         action: A,
     ) {
         next(action)
+
+        if (accessPoint == MenuAccessPoint.Preview) return
 
         when (action) {
             MenuAction.Navigate.CustomizeHomepage ->
@@ -82,9 +85,6 @@ class MenuTelemetryMiddleware<S : State, A : Action>(private val accessPoint: Me
                     MenuAccessPoint.External -> Unit
                 }
             }
-
-            is MenuAction.Navigate.SaveToCollection ->
-                Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = "save_to_collection"))
 
             is MenuAction.Navigate.Back ->
                 Events.browserMenuAction.record(
@@ -159,6 +159,13 @@ class MenuTelemetryMiddleware<S : State, A : Action>(private val accessPoint: Me
             MenuAction.DefaultBrowserMenuBannerDismissed ->
                 Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = "dismiss_menu_banner"))
 
+            MenuAction.CustomizeMenuBannerShown -> CustomizeMenu.bannerShown.record(NoExtras())
+
+            MenuAction.CustomizeMenuBannerClicked ->
+                CustomizeMenu.launched.record(CustomizeMenu.LaunchedExtra(source = "menu_banner"))
+
+            MenuAction.CustomizeMenuBannerDismissed -> CustomizeMenu.bannerDismissed.record(NoExtras())
+
             MenuAction.CustomizeReaderView -> ReaderMode.appearance.record(NoExtras())
 
             is MenuAction.RequestDesktopSite ->
@@ -216,19 +223,18 @@ class MenuTelemetryMiddleware<S : State, A : Action>(private val accessPoint: Me
                 Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = action.entryPoint.telemetryName))
             }
 
+            MenuAction.Navigate.NewTab ->
+                Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = "new_tab"))
+
+            MenuAction.Navigate.NewPrivateTab ->
+                Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = "new_private_tab"))
+
             MenuAction.Navigate.Summarizer,
             MenuAction.InitAction,
             is MenuAction.CustomMenuItemAction,
-            is MenuAction.UpdateBookmarkState,
-            is MenuAction.UpdateExtensionState,
-            is MenuAction.UpdatePinnedState,
-            is MenuAction.UpdateWebExtensionBrowserMenuItems,
             is MenuAction.InstallAddonFailed,
             is MenuAction.InstallAddonSuccess,
-            is MenuAction.UpdateInstallAddonInProgress,
-            is MenuAction.UpdateAvailableAddons,
             is MenuAction.OnSummarizationMenuExposed,
-            is MenuAction.InitializeSummarizationMenuState,
             is MenuAction.UpdateIPProtectionMenuState,
             is MenuAction.OnMoreMenuClicked,
             is MenuAction.OnExtensionsMenuClicked,

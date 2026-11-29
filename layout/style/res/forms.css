@@ -163,13 +163,11 @@ button,
   margin-inline-start: -100%;
 }
 
-input::placeholder,
-input::-moz-text-control-preview {
-  overflow-inline: clip;
-}
-
 ::-moz-text-control-preview {
   font-family: system-ui;
+  /* Prevent the preview from causing overflow in either axis */
+  white-space: nowrap;
+  overflow-inline: clip;
 }
 
 ::placeholder {
@@ -180,6 +178,11 @@ input::-moz-text-control-preview {
 :placeholder-shown:not(:-moz-autofill-preview)::placeholder,
 :-moz-autofill-preview::-moz-text-control-preview {
   display: inline-block;
+}
+
+input::placeholder {
+  /* Prevent the placeholder from being scrollable on text inputs */
+  overflow-inline: clip;
 }
 
 input::placeholder,
@@ -384,9 +387,13 @@ optgroup option {
   font-weight: normal;
 }
 
-optgroup[label]::before {
+optgroup::-moz-optgroup-label {
+  display: none;
+}
+
+optgroup[label]::-moz-optgroup-label {
   display: block;
-  content: "\200b" attr(label);
+  min-block-size: 1lh;
 }
 
 @media (-moz-platform: android) {
@@ -635,14 +642,14 @@ input[type="file"] {
  *  which is a (direct or indirect) child of the text control.
  *
  * <select>:
- *  inherit into the label and the <optgroup>'s ':before' pseudo-element,
- *  which is where the label of the <optgroup> gets displayed. The <option>s
- *  don't use anonymous boxes, so they need no special rules.
+ *  inherit into the label and the <optgroup>'s '::-moz-optgroup-label'
+ *  pseudo-element, which is where the label of the <optgroup> gets displayed.
+ *  The <option>s don't use anonymous boxes, so they need no special rules.
  */
 ::placeholder,
 ::-moz-text-control-editing-root,
 ::-moz-select-content,
-optgroup::before {
+::-moz-optgroup-label {
   unicode-bidi: inherit;
   text-overflow: inherit;
 }
@@ -1062,9 +1069,9 @@ textarea:autofill {
     }
 
     /* The spec renders the label attribute in an anonymous label element,
-     * which is what optgroup::before is for us. */
+     * which is what ::-moz-optgroup-label is for us. */
     select optgroup legend,
-    select optgroup::before {
+    select optgroup::-moz-optgroup-label {
       padding-inline: 0.5em;
       min-block-size: 1lh;
     }

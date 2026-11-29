@@ -58,6 +58,7 @@ class MacroAssemblerWasm32 : public Assembler {
   static bool SupportsFastUnalignedFPAccesses() { return false; }
   static bool SupportsFloat64To16() { return false; }
   static bool SupportsFloat32To16() { return false; }
+  static bool SupportsAndNot() { return false; }
 
   void executableCopy(void* buffer);
 
@@ -70,6 +71,7 @@ class MacroAssemblerWasm32 : public Assembler {
   void processCodeLabels(uint8_t*) { MOZ_CRASH(); }
 
   void flushBuffer() { MOZ_CRASH(); }
+  void flushBufferIfDue() { MOZ_CRASH(); }
 
   void bind(Label* label) { MOZ_CRASH(); }
 
@@ -106,6 +108,7 @@ class MacroAssemblerWasm32 : public Assembler {
   void nop();
 
   void breakpoint();
+  void crash();
 
   void abiret();
   void ret();

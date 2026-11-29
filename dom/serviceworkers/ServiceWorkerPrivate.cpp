@@ -400,22 +400,10 @@ Result<IPCInternalRequest, nsresult> GetIPCInternalRequest(
         cacheInfoChannel->PreferredAlternativeDataTypes()[0].type());
   }
 
-  Maybe<PrincipalInfo> principalInfo;
-  Maybe<PrincipalInfo> interceptionPrincipalInfo;
-  if (loadInfo->TriggeringPrincipal()) {
-    principalInfo.emplace();
-    interceptionPrincipalInfo.emplace();
-    MOZ_ALWAYS_SUCCEEDS(PrincipalToPrincipalInfo(
-        loadInfo->TriggeringPrincipal(), principalInfo.ptr()));
-    MOZ_ALWAYS_SUCCEEDS(PrincipalToPrincipalInfo(
-        loadInfo->TriggeringPrincipal(), interceptionPrincipalInfo.ptr()));
-  }
-
   nsTArray<RedirectHistoryEntryInfo> redirectChain;
   for (const nsCOMPtr<nsIRedirectHistoryEntry>& redirectEntry :
        loadInfo->RedirectChain()) {
-    RedirectHistoryEntryInfo* entry = redirectChain.AppendElement();
-    MOZ_ALWAYS_SUCCEEDS(RHEntryToRHEntryInfo(redirectEntry, entry));
+    redirectChain.AppendElement(MOZ_TRY(RHEntryToRHEntryInfo(redirectEntry)));
   }
 
   bool isThirdPartyChannel;
@@ -440,8 +428,9 @@ Result<IPCInternalRequest, nsresult> GetIPCInternalRequest(
       referrer, referrerPolicy, environmentReferrerPolicy, requestMode,
       requestCredentials, cacheMode, requestRedirect, requestPriority,
       integrity, /* keepalive */ false, /* hasStreamBody */ false, fragment,
-      principalInfo, interceptionPrincipalInfo, contentPolicyType,
-      redirectChain, isThirdPartyChannel, embedderPolicy);
+      loadInfo->TriggeringPrincipal(),
+      /* interceptionTriggeringPrincipal */ loadInfo->TriggeringPrincipal(),
+      contentPolicyType, redirectChain, isThirdPartyChannel, embedderPolicy);
 }
 
 nsresult MaybeStoreStreamForBackgroundThread(nsIInterceptedChannel* aChannel,
@@ -565,9 +554,6 @@ nsresult ServiceWorkerPrivate::Initialize() {
   if (!uri) {
     return fail("the principal has no URI", NS_ERROR_FAILURE);
   }
-
-  URIParams baseScriptURL;
-  SerializeURI(uri, baseScriptURL);
 
   nsString id;
   rv = mInfo->GetId(id);
@@ -805,8 +791,7 @@ nsresult ServiceWorkerPrivate::Initialize() {
   ipcClientInfo.SetPolicyContainerArgs(policyContainerArgs);
 
   mRemoteWorkerData = RemoteWorkerData(
-      NS_ConvertUTF8toUTF16(mInfo->ScriptSpec()), baseScriptURL, baseScriptURL,
-      workerOptions,
+      NS_ConvertUTF8toUTF16(mInfo->ScriptSpec()), uri, uri, workerOptions,
       /* loading principal */ principalInfo, principalInfo,
       partitionedPrincipalInfo,
       /* useRegularPrincipal */ true,

@@ -50,6 +50,9 @@ import mozilla.components.ui.icons.R as iconsR
 import org.mozilla.fenix.R
 import org.mozilla.fenix.browser.browsingmode.BrowsingMode.Normal
 import org.mozilla.fenix.browser.browsingmode.BrowsingMode.Private
+import org.mozilla.fenix.components.menu.configuration.BrowserMenuConfiguration
+import org.mozilla.fenix.components.menu.customizedSectionsInfoIfEnabled
+import org.mozilla.fenix.components.menu.isMenuHighlightCustomizationRead
 import org.mozilla.fenix.components.toolbar.ToolbarPosition
 import org.mozilla.fenix.databinding.TabPreviewBinding
 import org.mozilla.fenix.ext.components
@@ -166,7 +169,18 @@ constructor(
                 ActionButtonRes(
                     drawableResId = iconsR.drawable.mozac_ic_more_vertical_round_24,
                     contentDescription = R.string.content_description_menu,
-                    highlighted = context.components.appStore.state.supportedMenuNotifications.isNotEmpty(),
+                    highlighted =
+                        context.components.menuCustomizationRepository.isMenuHighlightCustomizationRead(
+                            context.components.settings.isMenuCustomizationScreenEnabled,
+                            context.components.settings.isToolsMenuCustomizationEnabled,
+                        ) &&
+                            BrowserMenuConfiguration.hasNotificationToShow(
+                                context.components.appStore.state.supportedMenuNotifications,
+                                context.components.menuCustomizationRepository.customizedMenuInfo.value,
+                                context.components.menuCustomizationRepository.customizedSectionsInfoIfEnabled(
+                                    context.components.settings.isToolsMenuCustomizationEnabled
+                                ),
+                            ),
                     onClick = object : BrowserToolbarEvent {},
                 )
 
@@ -600,7 +614,7 @@ constructor(
             ShortcutType.BACK -> ToolbarAction.Back
             ShortcutType.SUMMARIZE ->
                 when {
-                    summarizationFeatureSettings.canShowFeature -> ToolbarAction.Summarize
+                    summarizationFeatureSettings.shouldShowFeature -> ToolbarAction.Summarize
                     // The tab strip already provides a new tab button, so fall back to the default tab strip shortcut.
                     context.components.settings.isTabStripEnabled -> ToolbarAction.Share
                     else -> ToolbarAction.NewTab

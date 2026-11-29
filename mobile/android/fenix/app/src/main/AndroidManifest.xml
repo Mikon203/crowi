@@ -553,6 +553,7 @@
                 <data android:host="urls_history"/>
                 <data android:host="settings_private_browsing"/>
                 <data android:host="protections_dashboard"/>
+                <data android:host="fxa_begin_auth"/>
             </intent-filter>
         </activity>
 
@@ -566,6 +567,16 @@
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize|stateAlwaysHidden" />
+
+        <activity
+            android:name=".pictureinpicture.PictureInPictureActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|uiMode|density"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:taskAffinity="" />
 
         <activity
             android:name=".IntentReceiverActivity"

@@ -36,6 +36,7 @@
 #include "mozilla/SVGObserverUtils.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/Services.h"
+#include "mozilla/StaticPrefs_gfx.h"
 #include "mozilla/StaticPrefs_webgl.h"
 #include "mozilla/dom/BindingUtils.h"
 #include "mozilla/dom/ContentChild.h"
@@ -143,6 +144,7 @@ WebGLContext::WebGLContext(HostWebGLContext* host,
       mPrincipalKey(desc.principalKey),
       mContextLossHandler(this),
       mRequestedSize(desc.size) {
+  mColorWriteMasks.fill(0xf);
   if (host) {
     host->mContext = this;
   }
@@ -351,14 +353,14 @@ bool WebGLContext::CreateAndInitGL(
     tryNativeGL = false;
   }
 
-  if (StaticPrefs::webgl_disable_angle() ||
+  if (StaticPrefs::webgl_disable_angle_AtStartup() ||
       PR_GetEnv("MOZ_WEBGL_FORCE_OPENGL") || useEGL) {
     tryNativeGL = true;
     tryANGLE = false;
   }
 #elif defined(XP_MACOSX)
   if (gfx::gfxVars::AllowMetalAngleWebGL() &&
-      !StaticPrefs::webgl_disable_angle() &&
+      !StaticPrefs::webgl_disable_angle_AtStartup() &&
       // Metal does not expose a software renderer. Fall back to native (CGL) if
       // a hardware context is forbidden.
       !(flags & gl::CreateContextFlags::FORBID_HARDWARE)) {
@@ -773,13 +775,12 @@ void WebGLContext::FinishInit() {
 void WebGLContext::InitUploadableSdTypes() {
   webgl::EnumMask<layers::SurfaceDescriptor::Type> types;
   types[layers::SurfaceDescriptor::TSurfaceDescriptorBuffer] = true;
-  // Only support canvas surface interchange if using AC2D. This guarantees
-  // that WebGL and AC2D commands are sequenced and processed on the same
-  // thread, so that there is no mal-ordering between AC2D and WebGL
-  // processing. We can flush out AC2D commands to produce a surface in time
-  // for WebGL to use without requiring any blocking to occur.
+  // CanvasTranslator resolves these descriptors by replaying pending AC2D
+  // events on the canvas render thread. The translator event queue must be
+  // enabled for this to work.
   types[layers::SurfaceDescriptor::TSurfaceDescriptorCanvasSurface] =
-      gfx::gfxVars::UseAcceleratedCanvas2D();
+      gfx::gfxVars::UseAcceleratedCanvas2D() &&
+      StaticPrefs::gfx_canvas_remote_use_canvas_translator_event_AtStartup();
   // This is conditional on not using the Compositor thread because we may
   // need to synchronize with the RDD process over the PVideoBridge protocol
   // to wait for the texture to be available in the compositor process. We
@@ -910,7 +911,7 @@ ScopedPrepForResourceClear::ScopedPrepForResourceClear(
 
   // "The clear operation always uses the front stencil write mask
   //  when clearing the stencil buffer."
-  webgl.DoColorMask(Some(0), 0b1111);
+  webgl.DoColorMask(Nothing(), 0b1111);
   gl->fDepthMask(true);
   gl->fStencilMaskSeparate(LOCAL_GL_FRONT, 0xffffffff);
 
@@ -929,7 +930,13 @@ ScopedPrepForResourceClear::~ScopedPrepForResourceClear() {
     gl->fEnable(LOCAL_GL_RASTERIZER_DISCARD);
   }
 
-  webgl.DoColorMask(Some(0), webgl.mColorWriteMask0);
+  if (webgl.IsExtensionEnabled(WebGLExtensionID::OES_draw_buffers_indexed)) {
+    for (const auto i : IntegerRange(webgl.MaxValidDrawBuffers())) {
+      webgl.DoColorMask(Some(i), webgl.mColorWriteMasks[i]);
+    }
+  } else {
+    webgl.DoColorMask(Nothing(), webgl.mColorWriteMasks[0]);
+  }
   gl->fDepthMask(webgl.mDepthWriteMask);
   gl->fStencilMaskSeparate(LOCAL_GL_FRONT, webgl.mStencilWriteMaskFront);
 
@@ -1355,8 +1362,9 @@ bool WebGLContext::PushRemoteTexture(
       if (!mHost) {
         return onFailure();
       }
-      auto pid = mHost->mOwner->OtherPid();
-      mRemoteTextureOwner = MakeRefPtr<layers::RemoteTextureOwnerClient>(pid);
+      auto childID = mHost->mOwner->OtherChildID();
+      mRemoteTextureOwner =
+          MakeRefPtr<layers::RemoteTextureOwnerClient>(childID);
     }
     ownerClient = mRemoteTextureOwner;
   }
@@ -1481,8 +1489,8 @@ void WebGLContext::EnsureContextLostRemoteTextureOwner(
     if (!mHost) {
       return;
     }
-    auto pid = mHost->mOwner->OtherPid();
-    mRemoteTextureOwner = MakeRefPtr<layers::RemoteTextureOwnerClient>(pid);
+    auto childID = mHost->mOwner->OtherChildID();
+    mRemoteTextureOwner = MakeRefPtr<layers::RemoteTextureOwnerClient>(childID);
   }
 
   layers::RemoteTextureOwnerId ownerId = options.remoteTextureOwnerId;
@@ -2017,7 +2025,7 @@ void WebGLContext::DoColorMask(Maybe<GLuint> i, const uint8_t bitmask) const {
 
 ScopedDrawCallWrapper::ScopedDrawCallWrapper(WebGLContext& webgl)
     : mWebGL(webgl) {
-  uint8_t driverColorMask0 = mWebGL.mColorWriteMask0;
+  uint8_t driverColorMask0 = mWebGL.mColorWriteMasks[0];
   bool driverDepthTest = mWebGL.mDepthTestEnabled;
   bool driverStencilTest = mWebGL.mStencilTestEnabled;
   const auto& fb = mWebGL.mBoundDrawFramebuffer;

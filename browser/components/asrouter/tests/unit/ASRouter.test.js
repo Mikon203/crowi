@@ -8,10 +8,7 @@ import {
   FAKE_REMOTE_PROVIDER,
   FAKE_REMOTE_SETTINGS_PROVIDER,
 } from "./constants";
-import {
-  ASRouterPreferences,
-  TARGETING_PREFERENCES,
-} from "modules/ASRouterPreferences.sys.mjs";
+import { ASRouterPreferences } from "modules/ASRouterPreferences.sys.mjs";
 import { ASRouterTriggerListeners } from "modules/ASRouterTriggerListeners.sys.mjs";
 import { GlobalOverrider } from "tests/unit/utils";
 import { PanelTestProvider } from "modules/PanelTestProvider.sys.mjs";
@@ -87,6 +84,7 @@ describe("ASRouter", () => {
       storage: {
         get: getStub,
         set: sandbox.stub().returns(Promise.resolve()),
+        setWithResult: sandbox.stub().resolves(),
         setSharedMessageImpressions: sandbox.stub(),
         getSharedMessageImpressions: sandbox
           .stub()
@@ -98,8 +96,6 @@ describe("ASRouter", () => {
         resetSharedMessageStorage: sandbox.stub().resolves(),
       },
       sendTelemetry: sandbox.stub().resolves(),
-      clearChildMessages: sandbox.stub().resolves(),
-      clearChildProviders: sandbox.stub().resolves(),
       updateAdminState: sandbox.stub().resolves(),
       dispatchCFRAction: sandbox.stub().resolves(),
     };
@@ -279,7 +275,6 @@ describe("ASRouter", () => {
       // importing these modules into the global scope ourselves.
       GroupsConfigurationProvider: { getMessages: () => Promise.resolve([]) },
       ASRouterPreferences,
-      TARGETING_PREFERENCES,
       ASRouterTargeting,
       ASRouterTriggerListeners,
       QueryCache,
@@ -670,31 +665,6 @@ describe("ASRouter", () => {
         Router.onPrefChange
       );
     });
-    it("should call clearChildMessages (does nothing, see bug 1899028)", async () => {
-      const messageTargeted = {
-        id: "1",
-        campaign: "foocampaign",
-        targeting: "true",
-        groups: ["cfr"],
-        provider: "cfr",
-      };
-      const messageNotTargeted = {
-        id: "2",
-        campaign: "foocampaign",
-        groups: ["cfr"],
-        provider: "cfr",
-      };
-      await Router.setState({
-        messages: [messageTargeted, messageNotTargeted],
-        providers: [{ id: "cfr" }],
-      });
-      fakeTargetingContext.evalWithDefault.resolves(false);
-
-      await Router.onPrefChange("services.sync.username");
-
-      assert.calledOnce(initParams.clearChildMessages);
-      assert.calledWith(initParams.clearChildMessages, [messageTargeted.id]);
-    });
     it("should call loadMessagesFromAllProviders on pref change", () => {
       ASRouterPreferences.observe(null, null, MESSAGE_PROVIDER_PREF_NAME);
       assert.calledOnce(Router.loadMessagesFromAllProviders);
@@ -705,7 +675,7 @@ describe("ASRouter", () => {
       });
       sandbox.stub(ASRouterPreferences, "getUserPreference");
 
-      await Router.onPrefChange(MESSAGE_PROVIDER_PREF_NAME);
+      await Router.onPrefChange();
 
       assert.calledWithExactly(ASRouterPreferences.getUserPreference, "bar");
     });
@@ -728,7 +698,7 @@ describe("ASRouter", () => {
       assert.lengthOf(Router.state.providers, length);
       assert.isDefined(provider);
     });
-    it("should clear disabled providers on pref change", async () => {
+    it("should remove disabled providers on pref change", async () => {
       const TEST_PROVIDER_ID = "some_provider_id";
       await Router.setState({
         providers: [{ id: TEST_PROVIDER_ID }],
@@ -742,10 +712,11 @@ describe("ASRouter", () => {
         modifiedRemoteProvider,
         FAKE_REMOTE_SETTINGS_PROVIDER,
       ]);
-      await Router.onPrefChange(MESSAGE_PROVIDER_PREF_NAME);
+      await Router.onPrefChange();
 
-      assert.calledOnce(initParams.clearChildProviders);
-      assert.calledWith(initParams.clearChildProviders, [TEST_PROVIDER_ID]);
+      assert.isUndefined(
+        Router.state.providers.find(p => p.id === TEST_PROVIDER_ID)
+      );
     });
   });
 
@@ -855,6 +826,7 @@ describe("ASRouter", () => {
             action: "action_only_user_event",
             message_id: allowedMessage.id,
             event: "IMPRESSION",
+            event_context: { stored_impressions: 0 },
           },
         });
         assert.calledWithMatch(initParams.dispatchCFRAction, {
@@ -863,6 +835,18 @@ describe("ASRouter", () => {
         });
         assert.notCalled(addImpressionStub);
         assert.notCalled(blockMessageByIdStub);
+      });
+      it("reports how many impressions were already stored for the message", async () => {
+        await Router.setState({
+          messageImpressions: { [allowedMessage.id]: [1, 2] },
+        });
+        Router.routeCFRMessage(allowedMessage, browser, {});
+        await Promise.resolve(); // let dispatchCFRAction's async wrapper resolve
+
+        assert.calledWithMatch(initParams.dispatchCFRAction, {
+          type: "ACTION_ONLY_TELEMETRY",
+          data: { event_context: { stored_impressions: 2 } },
+        });
       });
       it("allowlists the SET_DEFAULT_BROWSER_OPEN_WITH action", () => {
         assert.isTrue(
@@ -1925,7 +1909,6 @@ describe("ASRouter", () => {
     it("should set .dispatchCFRAction to null", () => {
       Router.uninit();
       assert.isNull(Router.dispatchCFRAction);
-      assert.isNull(Router.clearChildMessages);
       assert.isNull(Router.sendTelemetry);
     });
     it("should save previousSessionEnd", () => {
@@ -2527,6 +2510,74 @@ describe("ASRouter", () => {
   });
 
   describe("impressions", () => {
+    describe("#addImpression save failures", () => {
+      const message = {
+        id: "foo",
+        provider: "bar",
+        groups: [],
+        frequency: { lifetime: 2 },
+      };
+      it("does not report an undesired event when the impression is saved", async () => {
+        const report = sandbox.spy(Router, "_reportFailedImpressionWrites");
+        await Router.addImpression(message);
+        await report.firstCall.returnValue;
+        await Promise.resolve(); // let dispatchCFRAction's async wrapper resolve
+
+        assert.neverCalledWithMatch(initParams.dispatchCFRAction, {
+          data: { event: "IMPRESSION_SAVE_FAILED" },
+        });
+      });
+      it("reports an undesired event when saving the impression fails", async () => {
+        Router._storage.setWithResult.rejects(
+          Object.assign(new Error("fail"), { name: "QuotaExceededError" })
+        );
+
+        const report = sandbox.spy(Router, "_reportFailedImpressionWrites");
+        await Router.addImpression(message);
+        await report.firstCall.returnValue;
+        await Promise.resolve(); // let dispatchCFRAction's async wrapper resolve
+
+        assert.deepEqual(Router.state.messageImpressions.foo, [0]);
+        assert.calledWithMatch(initParams.dispatchCFRAction, {
+          type: "AS_ROUTER_TELEMETRY_USER_EVENT",
+          data: {
+            action: "asrouter_undesired_event",
+            message_id: "foo",
+            event: "IMPRESSION_SAVE_FAILED",
+            event_context: {
+              error: "QuotaExceededError",
+              store: "messageImpressions",
+            },
+          },
+        });
+      });
+      it("reports one undesired event per store that failed", async () => {
+        await Router.setState({
+          groups: [
+            { id: "a", frequency: { lifetime: 3 } },
+            { id: "b", frequency: { lifetime: 3 } },
+          ],
+        });
+        Router._storage.setWithResult.rejects(new Error("fail"));
+
+        const report = sandbox.spy(Router, "_reportFailedImpressionWrites");
+        await Router.addImpression({ ...message, groups: ["a", "b"] });
+        await report.firstCall.returnValue;
+        await Promise.resolve(); // let dispatchCFRAction's async wrapper resolve
+
+        const failureEvents = initParams.dispatchCFRAction
+          .getCalls()
+          .map(call => call.args[0])
+          .filter(action => action.data?.event === "IMPRESSION_SAVE_FAILED");
+        assert.deepEqual(
+          failureEvents.map(action => action.data.event_context),
+          [
+            { error: "Error", store: "messageImpressions" },
+            { error: "Error", store: "groupImpressions" },
+          ]
+        );
+      });
+    });
     describe("#addImpression for groups", () => {
       it("should save an impression in each group-with-frequency in a message", async () => {
         const fooMessageImpressions = [0];
@@ -3565,6 +3616,36 @@ describe("ASRouter", () => {
             [0],
             "foo message impressions"
           );
+        });
+        it("reports an undesired event when the shared impression write fails", async () => {
+          Router._storage.setSharedMessageImpressions.resolves(false);
+          const message = {
+            id: "foo",
+            provider: "bar",
+            frequency: { lifetime: 3 },
+            profileScope: "single",
+          };
+
+          const report = sandbox.spy(Router, "_reportFailedImpressionWrites");
+          await Router.addImpression(message);
+          await report.firstCall.returnValue;
+          await Promise.resolve(); // let dispatchCFRAction's async wrapper resolve
+
+          assert.calledWithMatch(initParams.dispatchCFRAction, {
+            data: {
+              event: "IMPRESSION_SAVE_FAILED",
+              event_context: {
+                error: "WriteFailed",
+                store: "multiProfileMessageImpressions",
+              },
+            },
+          });
+          assert.neverCalledWithMatch(initParams.dispatchCFRAction, {
+            data: {
+              event: "IMPRESSION_SAVE_FAILED",
+              event_context: { store: "messageImpressions" },
+            },
+          });
         });
         it("should not add profileImpressions when profileScope is not set", async () => {
           const message = {

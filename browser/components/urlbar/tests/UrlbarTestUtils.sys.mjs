@@ -201,7 +201,7 @@ export class UrlbarInputBaseTestUtils {
    * by construction one in a content document, so falling through is right.
    *
    * @param {Node} node
-   * @returns {{waitForEvent: Function, isVisible: Function}}
+   * @returns {{waitForEvent: Function, waitForMutationCondition: Function, isVisible: Function}}
    */
   #domTestUtils(node) {
     let doc = node.ownerDocument ?? node;
@@ -324,7 +324,7 @@ export class UrlbarInputBaseTestUtils {
    * @param {Function} options.waitForFocus The SimpleTest function
    * @param {boolean} [options.fireInputEvent] whether an input event should be
    *        used when starting the query (simulates the user's typing, sets
-   *        userTypedValued, triggers engagement event telemetry, etc.)
+   *        urlbarOverrideValue, triggers engagement event telemetry, etc.)
    * @param {number} [options.selectionStart] The input's selectionStart
    * @param {number} [options.selectionEnd] The input's selectionEnd
    * @param {boolean} [options.reopenOnBlur] Whether this method should repoen
@@ -373,7 +373,7 @@ export class UrlbarInputBaseTestUtils {
       // An input event will start a new search, so be careful not to start a
       // search if we fired an input event since that would start two searches.
       if (fireInputEvent) {
-        // This is necessary to get the urlbar to set gBrowser.userTypedValue.
+        // This is necessary to get the urlbar to set gBrowser.urlbarOverrideValue.
         this.fireInputEvent(window);
       } else {
         this.#urlbar(window).setPageProxyState("invalid");
@@ -778,8 +778,26 @@ export class UrlbarInputBaseTestUtils {
     let urls = element.getElementsByClassName("urlbarView-url");
     let typeIcon = element.querySelector(".urlbarView-type-icon");
     await win.document.l10n.translateFragment(element);
+    let title = element.getElementsByClassName("urlbarView-title")[0];
+    if (
+      title &&
+      result.payload.titleL10n &&
+      !element.hasAttribute("restyled-search")
+    ) {
+      // Localized titles are added once they're translated.
+      let { id, args } = result.payload.titleL10n;
+      let expected = new win.DOMParser().parseFromString(
+        await win.document.l10n.formatValue(id, args),
+        "text/html"
+      ).body.textContent;
+      await this.#domTestUtils(title).waitForMutationCondition(
+        title,
+        { childList: true, subtree: true, characterData: true },
+        () => title.textContent == expected
+      );
+    }
     details.displayed = {
-      title: element.getElementsByClassName("urlbarView-title")[0]?.textContent,
+      title: title?.textContent,
       action: actions.length ? actions[0].textContent : null,
       url: urls.length ? urls[0].textContent : null,
       typeIcon: typeIcon
@@ -1213,6 +1231,13 @@ export class UrlbarInputBaseTestUtils {
       // the expected state, which the assertions below report precisely.
     });
 
+    // Wait for current query because we will inspect the results.
+    let lastQuery;
+    while (lastQuery != this.#urlbar(window).lastQueryContextPromise) {
+      lastQuery = this.#urlbar(window).lastQueryContextPromise;
+      await lastQuery;
+    }
+
     this.Assert.equal(
       !!this.#urlbar(window).searchMode,
       this.#urlbar(window).hasAttribute("searchmode"),
@@ -1226,13 +1251,13 @@ export class UrlbarInputBaseTestUtils {
     );
 
     let results = this.#urlbar(window).querySelector(".urlbarView-results");
-    await lazy.TestUtils.waitForCondition(
-      () =>
-        results.hasAttribute("actionmode") ==
-        (this.#urlbar(window).searchMode?.source ==
-          UrlbarShared.RESULT_SOURCE.ACTIONS)
+    this.Assert.equal(
+      results.hasAttribute("actionmode"),
+      this.#urlbar(window).searchMode?.source ==
+        UrlbarShared.RESULT_SOURCE.ACTIONS &&
+        !!this.getResultsContainer(window).children.length,
+      "Urlbar results have proper actionmode attribute"
     );
-    this.Assert.ok(true, "Urlbar results have proper actionmode attribute");
 
     if (!expectedSearchMode) {
       // Check the input's placeholder.
@@ -1431,6 +1456,74 @@ export class UrlbarInputBaseTestUtils {
           );
         }
       }
+    }
+  }
+
+  /**
+   * Asserts a search term is in the url bar and state values are what they
+   * should be. Can only be used if UrlbarTestUtils has been initialized with
+   * init().
+   *
+   * @param {ChromeWindow} window
+   *   The browser window.
+   * @param {string} searchString
+   *   String that should be matched in the url bar.
+   * @param {object} [options]
+   *   Options for the assertions.
+   * @param {string} [options.pageProxyState]
+   *   The pageproxystate that should be expected.
+   * @param {string} [options.urlbarOverrideValue]
+   *   The urlbarOverrideValue that should be expected.
+   * @param {boolean} [options.persistSearchTerms]
+   *   Whether the persistsearchterms attribute should be expected.
+   */
+  assertSearchStringIsInUrlbar(
+    window,
+    searchString,
+    {
+      pageProxyState = "invalid",
+      urlbarOverrideValue = searchString,
+      persistSearchTerms = true,
+    } = {}
+  ) {
+    if (this.#urlbar(window).sapName != "urlbar") {
+      throw new Error(
+        "Persisted search terms are only supported in the address bar"
+      );
+    }
+    this.Assert.equal(
+      this.#urlbar(window).value,
+      searchString,
+      `Search string should be the urlbar value.`
+    );
+    let state = this.#urlbar(window).getBrowserState(
+      window.gBrowser.selectedBrowser
+    );
+    this.Assert.equal(
+      state.persist?.searchTerms,
+      searchString,
+      `Search terms should match.`
+    );
+    this.Assert.equal(
+      window.gBrowser.urlbarOverrideValue,
+      urlbarOverrideValue,
+      "urlbarOverrideValue should match."
+    );
+    this.Assert.equal(
+      this.#urlbar(window).getAttribute("pageproxystate"),
+      pageProxyState,
+      "Pageproxystate should match."
+    );
+    if (persistSearchTerms) {
+      this.Assert.ok(
+        this.#urlbar(window).hasAttribute("persistsearchterms"),
+        "Urlbar has persistsearchterms attribute."
+      );
+    } else {
+      this.Assert.ok(
+        !this.#urlbar(window).hasAttribute("persistsearchterms"),
+        "Urlbar does not have persistsearchterms attribute."
+      );
     }
   }
 

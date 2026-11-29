@@ -27,7 +27,7 @@ class SettingsTurnOnSyncPage(composeRule: AndroidComposeTestRule<HomeActivityInt
                 listOf(
                     NavigationStep.Click(HomeSelectors.MAIN_MENU_BUTTON),
                     NavigationStep.Click(MainMenuSelectors.SETTINGS_BUTTON),
-                    NavigationStep.Click(SettingsSelectors.SIGN_IN_BUTTON),
+                    NavigationStep.Click(SettingsSelectors.SIGN_IN_PROMO_CARD),
                 ),
         )
     }

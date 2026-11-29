@@ -14,6 +14,13 @@ task-defaults:
     worker:
         docker-image: {in-tree: "lint"}
         max-run-time: 1800
+        env:
+            # The code review bot indexes issues from the whole codebase on
+            # these projects, so report warnings without failing on them.
+            MOZLINT_WARNINGS:
+                by-project:
+                    (autoland|mozilla-central|try|firefox-crb): soft
+                    default: ""
         artifacts:
             - type: file
               name: public/code-review/mozlint.json
@@ -21,6 +28,11 @@ task-defaults:
     run:
         using: mach
         use-caches: [checkout, pip, uv]
+    task-context:
+        from-parameters:
+            project: project
+        substitution-fields:
+            - worker.env.MOZLINT_WARNINGS
     when:
         files-changed:
             # Other misc lint related files.
@@ -53,6 +65,7 @@ codespell:
             - '**/*.rst'
             - '**/*.ftl'
             - 'tools/lint/codespell.yml'
+            - 'python/sites/lint.txt'
 
 
 rejected-words:
@@ -88,6 +101,9 @@ rejected-words:
             - '**/*.java'
             - '**/*.kt'
             - '**/*.rs'
+            - '**/*.yaml'
+            - '**/*.toml'
+            - '**/*.ini'
             - 'tools/lint/rejected-words.yml'
 
 
@@ -144,6 +160,21 @@ uri-setspec:
             - '**/*.m'
             - '**/*.mm'
             - 'tools/lint/uri-setspec.yml'
+
+ipdl-uriparams:
+    description: Reject new uses of URIParams in IPDL in favor of nsIURI
+    treeherder:
+        symbol: misc(ipdl-uriparams)
+    run:
+        mach: lint -v -l ipdl-uriparams -f treeherder -f json:/builds/worker/mozlint.json .
+    fetches:
+        toolchain:
+            - linux64-mozcheck
+    when:
+        files-changed:
+            - '**/*.ipdl'
+            - '**/*.ipdlh'
+            - 'tools/lint/ipdl-uriparams.yml'
 
 eslint:
     description: JS lint check
@@ -237,7 +268,7 @@ stylelint:
         files-changed:
             # Files that are likely audited.
             - '**/*.css'
-            - 'tools/lint/styleint.yml'
+            - 'tools/lint/stylelint.yml'
             # Run when stylelint policies change.
             - '**/.stylelintignore'
             - '**/*stylelintrc*'
@@ -464,6 +495,7 @@ py-ruff-format:
             - 'pyproject.toml'
             - 'tools/lint/ruff-format.yml'
             - 'tools/lint/python/ruff.py'
+            - 'python/sites/lint.txt'
 
 py-ruff:
     description: Run ruff over the gecko codebase
@@ -479,6 +511,7 @@ py-ruff:
             - 'pyproject.toml'
             - 'tools/lint/ruff.yml'
             - 'tools/lint/python/ruff.py'
+            - 'python/sites/lint.txt'
 
 
 python-sites:
@@ -603,6 +636,7 @@ md:
             - 'tools/lint/md.yml'
             - 'tools/lint/rumdl.toml'
             - 'tools/lint/python/rumdl.py'
+            - 'python/sites/lint.txt'
 
 shellcheck:
     description: shellcheck run over the gecko codebase
@@ -867,6 +901,8 @@ perfdocs-verify:
     treeherder:
         symbol: doc(perfdocs)
     run:
+        prepend-env:
+            PATH: "$MOZ_FETCHES_DIR/node/bin${PATH:+:$PATH}"
         mach: perfdocs --output-file /builds/worker/mozlint.json
     worker:
         env:
@@ -887,9 +923,11 @@ perfdocs-verify:
             - 'testing/talos/**'
             - 'testing/performance/**'
             - 'testing/perfdocs/**'
-            - 'tools/lint/perfdocs.yml'
             - 'toolkit/components/ml/tests/browser/**'
             - '**/*_perf.js'
+    fetches:
+        toolchain:
+            - linux64-node
 
 
 condprof-addons-verify:

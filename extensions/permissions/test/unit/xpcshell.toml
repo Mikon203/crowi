@@ -9,6 +9,8 @@ head = "head.js"
 
 ["test_permmanager_defaults.js"]
 
+["test_permmanager_defaults_containers.js"]
+
 ["test_permmanager_expiration.js"]
 
 ["test_permmanager_getAllByTypeSince.js"]
@@ -104,6 +106,8 @@ prefs = ["security.storage.encryption.sqlite.enabled=false"]
 ["test_permmanager_removeAllExceptTypes.js"]
 
 ["test_permmanager_removeAllSinceWithTypeExceptions.js"]
+
+["test_permmanager_removePermissionsExceptDefaults.js"]
 
 ["test_permmanager_removePermissionsWithAttributes.js"]
 

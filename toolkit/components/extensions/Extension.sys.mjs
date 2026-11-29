@@ -61,7 +61,8 @@ const lazy = XPCOMUtils.declareLazy({
   getSitePermsPermissionsPromptStringIds:
     "resource://gre/modules/addons/siteperms-addon-utils.sys.mjs",
   Schemas: "resource://gre/modules/Schemas.sys.mjs",
-  ServiceWorkerCleanUp: "resource://gre/modules/ServiceWorkerCleanUp.sys.mjs",
+  ServiceWorkerCleanUp:
+    "moz-src:///toolkit/components/cleardata/ServiceWorkerCleanUp.sys.mjs",
   extensionStorageSync: "resource://gre/modules/ExtensionStorageSync.sys.mjs",
   PERMISSION_L10N: "resource://gre/modules/ExtensionPermissionMessages.sys.mjs",
   permissionToL10nId:
@@ -1561,6 +1562,12 @@ export class ExtensionData {
     });
   }
 
+  // GeneratedWidgetExtension overrides this to allow the `generated_widget`
+  // manifest key, which is reserved for generated widgets.
+  canUseGeneratedWidgets() {
+    return false;
+  }
+
   canUseAPIExperiment() {
     return (
       this.type == "extension" &&
@@ -1693,8 +1700,14 @@ export class ExtensionData {
     return normalized.value;
   }
 
+  // GeneratedWidgetExtension overrides this to normalize the manifest
+  // as manifest.GeneratedWidgetManifest.
+  get manifestSchemaType() {
+    return manifestTypes.get(this.type);
+  }
+
   async _getNormalizedManifest(locale) {
-    let manifestType = manifestTypes.get(this.type);
+    let manifestType = this.manifestSchemaType;
 
     let context = {
       url: this.baseURI && this.baseURI.spec,
@@ -2118,7 +2131,7 @@ export class ExtensionData {
       }
 
       let moduleData = data => ({
-        url: this.rootURI.resolve(data.script),
+        url: this.getURL(data.script),
         events: data.events,
         paths: data.paths,
         scopes: data.scopes,
@@ -2169,6 +2182,19 @@ export class ExtensionData {
           );
         }
         manifest.builtin_widget = null;
+      }
+
+      if (manifest.generated_widget && !this.canUseGeneratedWidgets()) {
+        if (this.temporarilyInstalled) {
+          this.manifestError(
+            `Using 'generated_widget' is reserved for generated widgets.`
+          );
+        } else {
+          this.manifestWarning(
+            `Ignoring 'generated_widget': reserved for generated widgets.`
+          );
+        }
+        manifest.generated_widget = null;
       }
 
       if (manifest.experiment_apis) {
@@ -2408,7 +2434,7 @@ export class ExtensionData {
   }
 
   getAPIManager() {
-    /** @type {(InstanceType<typeof ExtensionCommon.LazyAPIManager>)[]} */
+    /** @type {InstanceType<typeof ExtensionCommon.SchemaAPIManager>[]} */
     let apiManagers = [Management];
 
     for (let id of this.dependencies) {
@@ -2473,7 +2499,7 @@ export class ExtensionData {
   }
 
   // Returns true if an addon is builtin to Firefox or
-  // distributed via Normandy into a system location.
+  // distributed into a system location.
   get isAppProvided() {
     return this.addonData.builtIn || this.addonData.isSystem;
   }
@@ -3458,6 +3484,9 @@ export class Extension extends ExtensionData {
       delete addonData.cleanupFile;
     }
 
+    // GeneratedWidgetExtension sets this to keep its manifest data out of the
+    // webext.sc.lz4 startup cache.
+    this.dontCacheManifestData = false;
     if (addonData.TEST_NO_ADDON_MANAGER) {
       this.dontSaveStartupData = true;
     }
@@ -3741,12 +3770,18 @@ export class Extension extends ExtensionData {
 
   async parseManifest() {
     await this.startupClearCachePromise;
+    if (this.dontCacheManifestData) {
+      return super.parseManifest();
+    }
     return StartupCache.manifests.get(this.manifestCacheKey, () =>
       super.parseManifest()
     );
   }
 
   async cachePermissions() {
+    if (this.dontCacheManifestData) {
+      return;
+    }
     let manifestData = await this.parseManifest();
 
     manifestData.originPermissions = this.allowedOrigins.patterns.map(
@@ -4303,6 +4338,7 @@ export class Extension extends ExtensionData {
       if (this.policy) {
         this.policy.active = false;
       }
+      this.experimentAPIManager?.disableNewScripts();
 
       this.cleanupGeneratedFile();
 
@@ -4565,6 +4601,7 @@ export class Extension extends ExtensionData {
 
     Management.emit("shutdown", this);
     this.emit("shutdown", isAppShutdown);
+    this.experimentAPIManager?.disableNewScripts();
 
     const TIMED_OUT = Symbol();
 

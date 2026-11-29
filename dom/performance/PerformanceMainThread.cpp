@@ -85,7 +85,7 @@ NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN_INHERITED(PerformanceMainThread,
       mInteractionMetrics, mCurrentEventTimingEntry, mPendingLCPCandidate)
   tmp->mTextFrameUnions.Clear();
   tmp->mContainerTimingRecords.Clear();
-  mozilla::DropJSObjects(tmp);
+  tmp->mMozMemory = nullptr;
 NS_IMPL_CYCLE_COLLECTION_UNLINK_END
 
 NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN_INHERITED(PerformanceMainThread,
@@ -439,7 +439,7 @@ void PerformanceMainThread::DispatchPendingEventTimingEntries() {
       RefPtr<PerformanceEventTiming> entry =
           mPendingEventTimingEntries.popFirst();
       UpdateInteractionTelemetry(entry);
-      if (entry->RawDuration().valueOr(0) >= kDefaultEventTimingMinDuration) {
+      if (entry->Duration() >= kDefaultEventTimingMinDuration) {
         QueueEntry(entry);
       }
 
@@ -701,9 +701,13 @@ void PerformanceMainThread::UpdateNavigationTimingEntry() {
   }
 
   // Not in Create(): the cache disposition is unresolved until the load ends.
-  if (mDOMTiming && mDOMTiming->WasActivatedFromNavigationalPrefetch() &&
+  if (httpChannel && mDOMTiming &&
+      mDOMTiming->WasActivatedFromNavigationalPrefetch() &&
       mDocEntry->ServedFromCache()) {
     mDocEntry->SetDeliveryType(u"navigational-prefetch"_ns);
+    nsCOMPtr<nsILoadInfo> loadInfo = httpChannel->LoadInfo();
+    mDocEntry->SetHasTransferredData(
+        loadInfo->GetNavigationalPrefetchHadNetworkTransfer());
   }
 }
 

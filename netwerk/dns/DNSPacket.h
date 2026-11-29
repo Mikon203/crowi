@@ -33,6 +33,7 @@ enum TrrType {
   TRRTYPE_AAAA = 28,
   TRRTYPE_OPT = 41,
   TRRTYPE_TXT = 16,
+  TRRTYPE_SVCB = nsIDNSService::RESOLVE_TYPE_SVCB,          // 64
   TRRTYPE_HTTPSSVC = nsIDNSService::RESOLVE_TYPE_HTTPSSVC,  // 65
 };
 
@@ -83,6 +84,10 @@ class DNSPacket {
                              const nsACString& aOriginHost,
                              bool aAllowRFC1918 = true);
   void SetNativePacket(bool aNative) { mNativePacket = aNative; }
+
+  // Returns true if both DNS names are equal, ignoring case (RFC 4343) and a
+  // trailing root dot.
+  static bool IsSameName(const nsACString& aName, const nsACString& aOther);
 
   static nsresult GetQname(nsACString& aQname, unsigned int& aIndex,
                            const unsigned char* aBuffer,

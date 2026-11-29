@@ -340,6 +340,13 @@ CONFIGS = defaultdict(
                 "BIN_SUFFIX": "",
             },
         },
+        "cpp-unit-tests": {
+            "defines": {},
+            "substs": {
+                "COMPILE_ENVIRONMENT": "1",
+                "BIN_SUFFIX": "",
+            },
+        },
         "gn-processor": {
             "defines": {},
             "substs": {
@@ -389,6 +396,8 @@ CONFIGS = defaultdict(
                 "LIB_SUFFIX": "a",
                 "DLL_PREFIX": "lib",
                 "DLL_SUFFIX": ".so",
+                "GCC_USE_GNU_LD": "1",
+                "OS_TARGET": "Linux",
             },
         },
         "shared-lib-paths": {
@@ -431,6 +440,17 @@ CONFIGS = defaultdict(
                 "OBJ_SUFFIX": "o",
             },
         },
+        "rust-library-libm": {
+            "defines": {},
+            "substs": {
+                "COMPILE_ENVIRONMENT": "1",
+                "CC_TYPE": "clang",
+                "RUST_TARGET": "x86_64-unknown-linux-gnu",
+                "LIB_PREFIX": "lib",
+                "LIB_SUFFIX": "a",
+                "OBJ_SUFFIX": "o",
+            },
+        },
         "shared-lib-paths-windows": {
             "defines": {},
             "substs": {
@@ -453,6 +473,20 @@ CONFIGS = defaultdict(
             "defines": {},
             "substs": {
                 "OS_TARGET": "WINNT",
+            },
+        },
+        "clang-plugin": {
+            "defines": {},
+            "substs": {
+                "COMPILE_ENVIRONMENT": "1",
+                "LIB_PREFIX": "lib",
+                "LIB_SUFFIX": "a",
+                "HOST_DLL_PREFIX": "lib",
+                "HOST_DLL_SUFFIX": ".so",
+                "COMPILER_PLUGIN_FLAGS": ["-Xclang", "-load"],
+                "WASM_CC": "clang",
+                "WASM_CXX": "clang++",
+                "WASM_OBJ_SUFFIX": "wasm",
             },
         },
     },

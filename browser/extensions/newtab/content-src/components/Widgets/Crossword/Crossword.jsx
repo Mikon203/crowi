@@ -12,22 +12,30 @@ import React, {
 } from "react";
 import { useSelector } from "react-redux";
 import { actionCreators as ac, actionTypes as at } from "common/Actions.mjs";
-import { useSizeSubmenu } from "../../../lib/utils";
 import {
   FRAMED_WIDGET_SANDBOX,
   WIDGET_REGISTRY,
   resolveWidgetFrame,
   resolveWidgetSize,
+  WIDGET_USER_ACTIONS,
+  WIDGET_SOURCES,
 } from "common/WidgetsRegistry.mjs";
-import { MoveSubmenu } from "../MoveSubmenu";
-import { WidgetHideMenuItem } from "../WidgetPlacement";
+import { SizeSubmenu } from "../SizeSubmenu";
+import { WidgetMenuFooter } from "../WidgetMenuFooter";
 import { useWidgetTelemetry } from "../useWidgetTelemetry";
 import { WidgetMenuButton } from "../WidgetMenuButton";
 import { WidgetMenuPoweredBy } from "../WidgetMenuPoweredBy";
+import { useSrcAfterPageShown } from "../usePageVisible";
 
 const USER_ACTION_TYPES = {
-  CHANGE_SIZE: "change_size",
+  ...WIDGET_USER_ACTIONS,
   POWERED_BY_PARTICLE: "powered_by_particle",
+  PUZZLE_COMPLETED: "puzzle_completed",
+  // Also sent to the Particle bundle as menu_action commands, so changing
+  // any of the values breaks that menu item.
+  REVEAL_GRID: "reveal_grid",
+  SHOW_ALL_CLUES: "show_all_clues",
+  SEE_THEME_ARTICLES: "see_theme_articles",
 };
 
 const PARTICLE_URL = "https://particle.news";
@@ -96,15 +104,20 @@ const EVENT_PAYLOAD_VALIDATORS = {
 const MENU_ACTION_ITEMS = [
   {
     key: "show-all-clues",
-    label: "Show clues",
-    action: "show_all_clues",
+    l10nId: "newtab-crossword-widget-menu-show-clues",
+    action: USER_ACTION_TYPES.SHOW_ALL_CLUES,
+  },
+  {
+    key: "show-articles",
+    l10nId: "newtab-crossword-widget-menu-show-articles",
+    action: USER_ACTION_TYPES.SEE_THEME_ARTICLES,
   },
   {
     // "Solve puzzle" only shows when the crossword is in the intro state or
     // in-progress, so it is hidden once the puzzle is completed.
     key: "solve-puzzle",
-    label: "Solve puzzle",
-    action: "reveal_grid",
+    l10nId: "newtab-crossword-widget-menu-solve-puzzle",
+    action: USER_ACTION_TYPES.REVEAL_GRID,
     hideWhenCompleted: true,
   },
 ];
@@ -134,22 +147,21 @@ function Crossword({
 }) {
   const prefs = useSelector(state => state.Prefs.values);
   const framedWidgets = useSelector(state => state.FramedWidgets);
-  const { src, state: frameState } = resolveWidgetFrame(
+  const { src: frameSrc, state: frameState } = resolveWidgetFrame(
     CROSSWORD_ENTRY,
     prefs,
     framedWidgets
   );
+  const src = useSrcAfterPageShown(frameSrc);
   const widgetSize = resolveWidgetSize(CROSSWORD_ENTRY, prefs);
   const hasInteracted = prefs[PREF_CROSSWORD_INTERACTION];
   const iframeRef = useRef(null);
 
-  const { impressionRef, recordUserAction, recordEnabled } = useWidgetTelemetry(
-    {
-      dispatch,
-      widget: CROSSWORD_ENTRY,
-      widgetSize,
-    }
-  );
+  const { impressionRef, recordUserAction } = useWidgetTelemetry({
+    dispatch,
+    widget: CROSSWORD_ENTRY,
+    widgetSize,
+  });
 
   // Set once the widget reports the puzzle is finished, so menu actions that
   // only apply to an in-progress game (Solve puzzle) can be hidden.
@@ -241,8 +253,8 @@ function Crossword({
           break;
         case EVENT_TYPES.PUZZLE_COMPLETED:
           setPuzzleCompleted(true);
-          recordUserAction("puzzle_completed", {
-            source: "iframe",
+          recordUserAction(USER_ACTION_TYPES.PUZZLE_COMPLETED, {
+            source: WIDGET_SOURCES.IFRAME,
             value: payload.hintsTaken,
             alsoToMain: true,
           });
@@ -258,7 +270,7 @@ function Crossword({
           handleInteraction();
           if (INTERACTION_TELEMETRY_ALLOWLIST.has(payload.action)) {
             recordUserAction(payload.action, {
-              source: "iframe",
+              source: WIDGET_SOURCES.IFRAME,
               alsoToMain: true,
             });
           }
@@ -306,20 +318,10 @@ function Crossword({
     action => {
       handleInteraction();
       postMenuAction(action);
-      recordUserAction(action, { source: "context_menu" });
+      recordUserAction(action, { source: WIDGET_SOURCES.CONTEXT_MENU });
     },
     [handleInteraction, postMenuAction, recordUserAction]
   );
-
-  function handleCrosswordHide() {
-    dispatch(
-      ac.OnlyToMain({
-        type: at.SET_PREF,
-        data: { name: CROSSWORD_ENTRY.enabledPref, value: false },
-      })
-    );
-    recordEnabled(false, { source: "context_menu" });
-  }
 
   const handleChangeSize = useCallback(
     size => {
@@ -331,7 +333,7 @@ function Crossword({
         })
       );
       recordUserAction(USER_ACTION_TYPES.CHANGE_SIZE, {
-        source: "context_menu",
+        source: WIDGET_SOURCES.CONTEXT_MENU,
         value: size,
         size,
       });
@@ -339,19 +341,11 @@ function Crossword({
     [dispatch, handleInteraction, recordUserAction]
   );
 
-  const sizeSubmenuRef = useSizeSubmenu(handleChangeSize);
-
   function handleLearnMore() {
     handleInteraction();
-    dispatch(
-      ac.OnlyToMain({
-        type: at.OPEN_LINK,
-        data: {
-          url: "https://support.mozilla.org/kb/firefox-new-tab-widgets",
-        },
-      })
-    );
-    recordUserAction("learn_more", { source: "context_menu" });
+    recordUserAction(USER_ACTION_TYPES.LEARN_MORE, {
+      source: WIDGET_SOURCES.CONTEXT_MENU,
+    });
   }
 
   if (frameState === "hidden") {
@@ -371,9 +365,10 @@ function Crossword({
               data-l10n-id="newtab-widget-lists-label-new"
             ></moz-badge>
           )}
-          <h3 className="newtab-widget-title newtab-crossword-title">
-            Daily crossword
-          </h3>
+          <h3
+            className="newtab-widget-title newtab-crossword-title"
+            data-l10n-id="newtab-crossword-widget-title"
+          />
         </div>
         <div className="crossword-context-menu-wrapper">
           <WidgetMenuButton
@@ -391,10 +386,9 @@ function Crossword({
               <panel-item
                 key={item.key}
                 className={item.key}
+                data-l10n-id={item.l10nId}
                 onClick={() => handleMenuAction(item.action)}
-              >
-                {item.label}
-              </panel-item>
+              />
             ))}
 
             <WidgetMenuPoweredBy
@@ -406,41 +400,26 @@ function Crossword({
               onClick={handleInteraction}
             />
 
-            <hr />
-
-            {widgetsMayBeMaximized && (
-              <panel-item submenu="crossword-size-submenu">
-                <span data-l10n-id="newtab-widget-menu-change-size"></span>
-                <panel-list
-                  ref={sizeSubmenuRef}
-                  slot="submenu"
-                  id="crossword-size-submenu"
-                >
-                  {["medium", "large"].map(size => (
-                    <panel-item
-                      key={size}
-                      type="checkbox"
-                      checked={widgetSize === size || undefined}
-                      data-size={size}
-                      data-l10n-id={`newtab-widget-size-${size}`}
-                    />
-                  ))}
-                </panel-list>
-              </panel-item>
-            )}
-
-            <MoveSubmenu
-              widgetId="crossword"
+            <WidgetMenuFooter
+              dispatch={dispatch}
+              widgetId={CROSSWORD_ENTRY.id}
               widgetEnabledMap={widgetEnabledMap}
+              widgetName={CROSSWORD_ENTRY.telemetryName}
+              enabledPref={CROSSWORD_ENTRY.enabledPref}
+              widgetSize={widgetSize}
+              learnMoreL10nId="newtab-crossword-widget-menu-learn-more"
+              onLearnMore={handleLearnMore}
+              sizeSubmenu={
+                widgetsMayBeMaximized ? (
+                  <SizeSubmenu
+                    submenuId="crossword-size-submenu"
+                    sizes={CROSSWORD_ENTRY.validSizes}
+                    checkedSize={widgetSize}
+                    onChangeSize={handleChangeSize}
+                  />
+                ) : null
+              }
             />
-
-            <WidgetHideMenuItem
-              widgetId="crossword"
-              onHide={handleCrosswordHide}
-            />
-            <panel-item className="learn-more" onClick={handleLearnMore}>
-              Learn more
-            </panel-item>
           </panel-list>
         </div>
       </div>
@@ -449,7 +428,7 @@ function Crossword({
         <iframe
           ref={iframeRef}
           className="crossword-frame"
-          title="Crossword"
+          data-l10n-id="newtab-crossword-widget-frame"
           src={src}
           sandbox={FRAMED_WIDGET_SANDBOX}
         />

@@ -42,7 +42,6 @@ import mozilla.components.concept.engine.mediaquery.PreferredColorScheme
 import mozilla.components.concept.fetch.Client
 import mozilla.components.feature.addons.AddonManager
 import mozilla.components.feature.addons.amo.AMOAddonsProvider
-import mozilla.components.feature.addons.migration.DefaultSupportedAddonsChecker
 import mozilla.components.feature.addons.update.DefaultAddonUpdater
 import mozilla.components.feature.app.links.AppLinksInterceptor
 import mozilla.components.feature.app.links.AppLinksUseCases
@@ -203,9 +202,9 @@ open class DefaultComponents(private val applicationContext: Context) {
                             applicationScope = applicationScope,
                         ),
                         SearchMiddleware(applicationContext),
-                        RecordingDevicesMiddleware(applicationContext, notificationsDelegate),
+                        RecordingDevicesMiddleware(applicationContext, notificationsDelegate, applicationScope),
                         LastAccessMiddleware(),
-                        PromptMiddleware(),
+                        PromptMiddleware(applicationScope),
                         SessionPrioritizationMiddleware(),
                     ) + EngineMiddleware.create(engine)
             )
@@ -242,10 +241,6 @@ open class DefaultComponents(private val applicationContext: Context) {
             collectionName = "7dfae8669acc4312a65e8ba5553036",
             maxCacheAgeInMinutes = DAY_IN_MINUTES,
         )
-    }
-
-    val supportedAddonsChecker by lazy {
-        DefaultSupportedAddonsChecker(applicationContext, Frequency(1, TimeUnit.DAYS))
     }
 
     val searchUseCases by lazy {

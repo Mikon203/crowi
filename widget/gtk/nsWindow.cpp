@@ -28,7 +28,6 @@
 #include "VsyncSource.h"
 #include "gfx2DGlue.h"
 #include "gfxContext.h"
-#include "gfxImageSurface.h"
 #include "gfxPlatformGtk.h"
 #include "gfxUtils.h"
 #include "imgIContainer.h"
@@ -43,6 +42,7 @@
 #include "mozilla/Preferences.h"
 #include "mozilla/PresShell.h"
 #include "mozilla/ProfilerLabels.h"
+#include "mozilla/ProfilerMarkers.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/StaticPrefs_apz.h"
 #include "mozilla/StaticPrefs_dom.h"
@@ -60,7 +60,6 @@
 #include "mozilla/dom/WheelEventBinding.h"
 #include "mozilla/gfx/2D.h"
 #include "mozilla/gfx/GPUProcessManager.h"
-#include "mozilla/gfx/HelpersCairo.h"
 #include "mozilla/gfx/gfxVars.h"
 #include "mozilla/layers/APZBridge.h"
 #include "mozilla/layers/APZThreadUtils.h"
@@ -70,6 +69,10 @@
 #include "mozilla/layers/IAPZCTreeManager.h"
 #include "mozilla/layers/KnowsCompositor.h"
 #include "mozilla/layers/LayersTypes.h"
+#ifdef MOZ_WAYLAND
+#  include "mozilla/layers/NativeLayerRootRemoteWaylandParent.h"
+#  include "mozilla/layers/NativeLayerWayland.h"
+#endif
 #include "mozilla/layers/WebRenderBridgeChild.h"
 #include "mozilla/layers/WebRenderLayerManager.h"
 #include "mozilla/widget/WindowOcclusionState.h"
@@ -423,7 +426,8 @@ nsWindow::nsWindow()
       mNeedsToRetryCapturingMouse(false),
       mX11HiddenPopupPositioned(false),
       mPopupTemporaryHidden(false),
-      mWaitingToSessionRestore(false) {
+      mWaitingToSessionRestore(false),
+      mWaitingToFocusRestore(false) {
   SetSafeWindowSize(mSizeConstraints.mMaxSize);
 
   if (!gGlobalsInitialized) {
@@ -584,6 +588,8 @@ void nsWindow::Destroy() {
   MOZ_ASSERT(!gtk_widget_get_mapped(mShell));
   MOZ_ASSERT(!gtk_widget_get_mapped(GTK_WIDGET(mContainer)));
 
+  DeleteVSyncSource();
+
   DestroyLayerManager();
 
   // mSurfaceProvider holds reference to this nsWindow so we need to explicitly
@@ -657,6 +663,15 @@ bool nsWindow::WidgetTypeSupportsAcceleration() {
 }
 
 bool nsWindow::WidgetTypeSupportsNativeCompositing() {
+#ifdef MOZ_WAYLAND
+  // The GPU process can't draw into widget surfaces, so every widget has to
+  // present through remote native layers.
+  auto* pm = mozilla::gfx::GPUProcessManager::Get();
+  if (GdkIsWaylandDisplay() && pm &&
+      pm->GPUEndpointProcInfo() != mozilla::ipc::EndpointProcInfo::Invalid()) {
+    return true;
+  }
+#endif
   if (IsDragPopup()) {
     return false;
   }
@@ -1077,6 +1092,9 @@ void nsWindow::Move(const DesktopPoint& aTopLeft) {
 
   // XXX Should we do some AreBoundsSane check here?
   mLastMoveRequest = request;
+  PROFILER_MARKER_FMT("Window move request", GRAPHICS, {}, "{} to [{}, {}]{}",
+                      fmt::ptr(this), request.x.value, request.y.value,
+                      mCreated ? "" : " (applied on creation)");
 
   if (!mCreated) {
     LOG("  is not created, return.\n");
@@ -1281,6 +1299,11 @@ void nsWindow::SetFocus(Raise aRaise, mozilla::dom::CallerType aCallerType) {
     if (StaticPrefs::mozilla_widget_raise_on_setfocus_AtStartup() &&
         toplevelWindow->mIsShown && toplevelWindow->mShell &&
         !gtk_window_is_active(GTK_WINDOW(toplevelWindow->mShell))) {
+      if (toplevelWindow->mWaitingToFocusRestore) {
+        LOG("  toplevel waits to focus restore, not activated [%p]",
+            toplevelWindow.get());
+        return;
+      }
       LOG("  toplevel is visible but not active, requesting activation [%p]",
           toplevelWindow.get());
 
@@ -1524,6 +1547,10 @@ auto nsWindow::Bounds::ComputeX11(const nsWindow* aWindow) -> Bounds {
   if (aWindow->GetSizeMode() == nsSizeMode_Fullscreen) {
     // In order to avoid spurious extra resizes during fullscreen transitions,
     // we assume we're not decorated.
+    PROFILER_MARKER_FMT("Window bounds from X11", GRAPHICS, {},
+                        "{} fullscreen, toplevel with titlebar {}",
+                        fmt::ptr(aWindow),
+                        ToString(toplevelBoundsWithTitlebar));
     return {.mClientArea = toplevelBoundsWithTitlebar, .mClientMargin = {}};
   }
 
@@ -1575,6 +1602,10 @@ auto nsWindow::Bounds::ComputeX11(const nsWindow* aWindow) -> Bounds {
   // We want mClientArea in global coordinates. We derive everything from here,
   // so move it to global coords.
   result.mClientArea.MoveBy(toplevelBoundsWithTitlebar.TopLeft());
+  PROFILER_MARKER_FMT("Window bounds from X11", GRAPHICS, {},
+                      "{} toplevel with titlebar {}, toplevel {}, client {}",
+                      fmt::ptr(aWindow), ToString(toplevelBoundsWithTitlebar),
+                      ToString(toplevelBounds), ToString(result.mClientArea));
   return result;
 }
 #endif
@@ -1617,6 +1648,10 @@ auto nsWindow::Bounds::ComputeWayland(const nsWindow* aWindow) -> Bounds {
     result.mClientArea = toplevelBounds;
     result.mClientArea.Deflate(result.mClientMargin);
   }
+  PROFILER_MARKER_FMT("Window bounds from Wayland", GRAPHICS, {},
+                      "{} toplevel {}, client {}, margin {}", fmt::ptr(aWindow),
+                      ToString(toplevelBounds), ToString(result.mClientArea),
+                      ToString(result.mClientMargin));
   return result;
 }
 #endif
@@ -1701,6 +1736,11 @@ void nsWindow::RecomputeBounds(bool aScaleChange) {
       ToString(mClientArea).c_str());
   LOG("margin old: %s new -> %s", ToString(oldMargin).c_str(),
       ToString(mClientMargin).c_str());
+  PROFILER_MARKER_FMT("Window bounds update", GRAPHICS, {},
+                      "{} client area {} -> {}, margin {} -> {}",
+                      fmt::ptr(this), ToString(oldClientArea),
+                      ToString(mClientArea), ToString(oldMargin),
+                      ToString(mClientMargin));
 
   const bool clientMarginsChanged = oldMargin != mClientMargin;
   if (clientMarginsChanged) {
@@ -2371,6 +2411,11 @@ gboolean nsWindow::OnShellConfigureEvent(GdkEventConfigure* aEvent) {
   }
 #endif
 
+  PROFILER_MARKER_FMT("Window configure event", GRAPHICS, {},
+                      "{} [{}, {}] -> [{} x {}]{}", fmt::ptr(this), aEvent->x,
+                      aEvent->y, aEvent->width, aEvent->height,
+                      aEvent->send_event ? " (synthetic)" : "");
+
   if (mPendingConfigures > 0) {
     mPendingConfigures--;
   }
@@ -2662,6 +2707,15 @@ void nsWindow::EmulateResizeDrag(GdkEventMotion* aEvent) {
   gtk_window_resize(GTK_WINDOW(mShell), size.width, size.height);
 }
 
+void nsWindow::StartWindowDrag(int aX, int aY, int aTime) {
+  gdk_window_begin_move_drag(GetToplevelGdkWindow(), 1, aX, aY, aTime);
+}
+
+void nsWindow::ResizeWindowDrag(GdkWindowEdge aEdge, GdkEventButton* aEvent) {
+  gdk_window_begin_resize_drag(GetToplevelGdkWindow(), aEdge, aEvent->button,
+                               aEvent->x_root, aEvent->y_root, aEvent->time);
+}
+
 void nsWindow::OnMotionNotifyEvent(GdkEventMotion* aEvent) {
   mLastMouseCoordinates.Set(aEvent);
 
@@ -2698,17 +2752,7 @@ void nsWindow::OnMotionNotifyEvent(GdkEventMotion* aEvent) {
 #endif
 
     if (dragWindow) {
-#ifdef MOZ_WAYLAND
-      if (AsWaylandToplevel() && AsWaylandToplevel()->PIPMove()) {
-        // The ungrab is needed because the compositor won't send a button
-        // release event. GDK may get stuck thinking that the implicit grab is
-        // still active.
-        GdkSeatUngrab(GdkDeviceGetSeat(GdkGetPointer()));
-        return;
-      }
-#endif
-      gdk_window_begin_move_drag(dragWindow, 1, aEvent->x_root, aEvent->y_root,
-                                 aEvent->time);
+      StartWindowDrag(aEvent->x_root, aEvent->y_root, aEvent->time);
       return;
     }
   }
@@ -3001,17 +3045,7 @@ void nsWindow::OnButtonPressEvent(GdkEventButton* aEvent) {
     if (mAspectResizer) {
       return;
     }
-#ifdef MOZ_WAYLAND
-    if (AsWaylandToplevel() && AsWaylandToplevel()->PIPResize(*edge)) {
-      // The ungrab is needed because the compositor won't send a button release
-      // event. GDK may get stuck thinking that the implicit grab is still
-      // active.
-      GdkSeatUngrab(GdkDeviceGetSeat(GdkGetPointer()));
-      return;
-    }
-#endif
-    gdk_window_begin_resize_drag(GetToplevelGdkWindow(), *edge, aEvent->button,
-                                 aEvent->x_root, aEvent->y_root, aEvent->time);
+    ResizeWindowDrag(*edge, aEvent);
     return;
   }
 
@@ -3047,15 +3081,23 @@ void nsWindow::OnButtonPressEvent(GdkEventButton* aEvent) {
       if (!Preferences::GetBool("mousebutton.4th.enabled", true)) {
         return;
       }
-      DispatchCommandEvent(nsGkAtoms::Back);
-      return;
+      if (!StaticPrefs::dom_event_mouse_xbuttons_enabled()) {
+        DispatchCommandEvent(nsGkAtoms::Back);
+        return;
+      }
+      domButton = MouseButton::eX1;
+      break;
     case 9:
     case 10:
       if (!Preferences::GetBool("mousebutton.5th.enabled", true)) {
         return;
       }
-      DispatchCommandEvent(nsGkAtoms::Forward);
-      return;
+      if (!StaticPrefs::dom_event_mouse_xbuttons_enabled()) {
+        DispatchCommandEvent(nsGkAtoms::Forward);
+        return;
+      }
+      domButton = MouseButton::eX2;
+      break;
     default:
       return;
   }
@@ -3111,6 +3153,7 @@ void nsWindow::OnButtonReleaseEvent(GdkEventButton* aEvent) {
   bool isPenEvent = IsPenEvent((GdkEvent*)aEvent, &isEraser);
 
   uint16_t domButton;
+  nsStaticAtom* command = nullptr;
   switch (aEvent->button) {
     case 1:
       if (isEraser) {
@@ -3124,6 +3167,24 @@ void nsWindow::OnButtonReleaseEvent(GdkEventButton* aEvent) {
       break;
     case 3:
       domButton = MouseButton::eSecondary;
+      break;
+    // Buttons 8-9(10) are X1 and X2
+    case 8:
+      if (!StaticPrefs::dom_event_mouse_xbuttons_enabled() ||
+          !Preferences::GetBool("mousebutton.4th.enabled", true)) {
+        return;
+      }
+      domButton = MouseButton::eX1;
+      command = nsGkAtoms::Back;
+      break;
+    case 9:
+    case 10:
+      if (!StaticPrefs::dom_event_mouse_xbuttons_enabled() ||
+          !Preferences::GetBool("mousebutton.5th.enabled", true)) {
+        return;
+      }
+      domButton = MouseButton::eX2;
+      command = nsGkAtoms::Forward;
       break;
     default:
       return;
@@ -3139,6 +3200,7 @@ void nsWindow::OnButtonReleaseEvent(GdkEventButton* aEvent) {
   gdouble pressure = 0;
   gdk_event_get_axis((GdkEvent*)aEvent, GDK_AXIS_PRESSURE, &pressure);
   event.mPressure = pressure ? (float)pressure : (float)mLastMotionPressure;
+  event.mCommand = command;
 
   // The mRefPoint is manipulated in DispatchInputEvent, we're saving it
   // to use it for the doubleclick position check.
@@ -3817,7 +3879,7 @@ void nsWindow::RefreshScale(bool aRefreshScreen, bool aForceRefresh) {
 }
 
 void nsWindow::SetDragPopupSurface(
-    RefPtr<gfxImageSurface> aDragPopupSurface,
+    RefPtr<gfx::DataSourceSurface> aDragPopupSurface,
     const LayoutDeviceIntRegion& aInvalidRegion) {
   MOZ_DIAGNOSTIC_ASSERT(NS_IsMainThread());
 
@@ -3836,22 +3898,24 @@ bool nsWindow::DrawDragPopupSurface(cairo_t* cr) {
   if (!mDragPopupSurface) {
     return false;
   }
-  RefPtr<gfxImageSurface> surface = std::move(mDragPopupSurface);
+  RefPtr<gfx::DataSourceSurface> surface = std::move(mDragPopupSurface);
 
   gfx::IntRect bounds = mDragPopupSurfaceRegion.GetBounds().ToUnknownRect();
   if (bounds.IsEmpty()) {
     return true;
   }
 
-  cairo_surface_t* targetSurface = cairo_get_group_target(cr);
-  gfx::IntSize size(bounds.XMost(), bounds.YMost());
-  RefPtr<gfx::DrawTarget> dt =
-      gfx::Factory::CreateDrawTargetForCairoSurface(targetSurface, size);
+  gfx::DataSourceSurface::ScopedMap map(surface, gfx::DataSourceSurface::READ);
+  if (!map.IsMapped()) {
+    return true;
+  }
 
-  RefPtr<gfx::SourceSurface> surf =
-      gfx::Factory::CreateSourceSurfaceForCairoSurface(
-          surface->CairoSurface(), surface->GetSize(), surface->Format());
-  if (!dt || !surf) {
+  gfx::IntSize size = surface->GetSize();
+  cairo_surface_t* source = cairo_image_surface_create_for_data(
+      map.GetData(), CAIRO_FORMAT_ARGB32, size.width, size.height,
+      map.GetStride());
+  auto destroySource = MakeScopeExit([&] { cairo_surface_destroy(source); });
+  if (cairo_surface_status(source) != CAIRO_STATUS_SUCCESS) {
     return true;
   }
 
@@ -3861,27 +3925,20 @@ bool nsWindow::DrawDragPopupSurface(cairo_t* cr) {
 
   if (sCairoSurfaceSetDeviceScalePtr) {
     double scale = FractionalScaleFactor();
-    sCairoSurfaceSetDeviceScalePtr(surface->CairoSurface(), scale, scale);
+    sCairoSurfaceSetDeviceScalePtr(source, scale, scale);
   }
 
-  uint32_t numRects = mDragPopupSurfaceRegion.GetNumRects();
-  if (numRects == 1) {
-    dt->CopySurface(surf, bounds, bounds.TopLeft());
-  } else {
-    AutoTArray<IntRect, 32> rects;
-    rects.SetCapacity(numRects);
-    for (auto iter = mDragPopupSurfaceRegion.RectIter(); !iter.Done();
-         iter.Next()) {
-      rects.AppendElement(iter.Get().ToUnknownRect());
-    }
-    dt->PushDeviceSpaceClipRects(rects.Elements(), rects.Length());
-
-    dt->DrawSurface(surf, gfx::Rect(bounds), gfx::Rect(bounds),
-                    DrawSurfaceOptions(),
-                    DrawOptions(1.0f, CompositionOp::OP_SOURCE));
-
-    dt->PopClip();
+  cairo_t* ctx = cairo_create(cairo_get_group_target(cr));
+  cairo_set_source_surface(ctx, source, 0, 0);
+  cairo_set_operator(ctx, CAIRO_OPERATOR_SOURCE);
+  cairo_set_antialias(ctx, CAIRO_ANTIALIAS_NONE);
+  for (auto iter = mDragPopupSurfaceRegion.RectIter(); !iter.Done();
+       iter.Next()) {
+    const auto& r = iter.Get();
+    cairo_rectangle(ctx, r.x, r.y, r.width, r.height);
   }
+  cairo_fill(ctx);
+  cairo_destroy(ctx);
 
   return true;
 }
@@ -4045,23 +4102,11 @@ gboolean nsWindow::OnTouchEvent(GdkEventTouch* aEvent) {
       if (mWindowShouldStartDragging &&
           is_drag_threshold_exceeded((GdkEvent*)aEvent)) {
         mWindowShouldStartDragging = false;
-        if (auto* topLevel = GetToplevelGdkWindow()) {
-          LOG("  start window dragging window\n");
-
-          bool moved = false;
-#ifdef MOZ_WAYLAND
-          if (AsWaylandToplevel()) {
-            moved = AsWaylandToplevel()->PIPMove();
-          }
-#endif
-          if (!moved) {
-            gdk_window_begin_move_drag(topLevel, 1, aEvent->x_root,
-                                       aEvent->y_root, aEvent->time);
-          }
-          // Cancel the event sequence. gdk will steal all subsequent events
-          // (including TOUCH_END).
-          msg = eTouchCancel;
-        }
+        LOG("  start window dragging window\n");
+        StartWindowDrag(aEvent->x_root, aEvent->y_root, aEvent->time);
+        // Cancel the event sequence. gdk will steal all subsequent events
+        // (including TOUCH_END).
+        msg = eTouchCancel;
       }
       break;
     case GDK_TOUCH_END:
@@ -4106,7 +4151,9 @@ gboolean nsWindow::OnTouchEvent(GdkEventTouch* aEvent) {
     *event.mTouches.AppendElement() = std::move(touch);
   }
 
-  nsIWidget::ContentAndAPZEventStatus eventStatus = DispatchInputEvent(&event);
+  MultiTouchInput touchInput(event);
+  nsIWidget::ContentAndAPZEventStatus eventStatus =
+      DispatchTouchInput(touchInput);
 
   // There's a chance that we are in drag area and the event is not consumed
   // by something on it.
@@ -4424,8 +4471,7 @@ nsresult nsWindow::Create(nsIWidget* aParent, const LayoutDeviceIntRect& aRect,
     // set it early.
     if (parentnsWindow) {
       WaylandSurfaceLock lock(mSurface);
-      mSurface->SetParentLocked(
-          lock, MOZ_WL_SURFACE(parentnsWindow->GetMozContainer()));
+      mSurface->SetParentLocked(lock, parentnsWindow->GetWaylandSurface());
     }
   }
   container = moz_container_new(this, mSurface);
@@ -4487,6 +4533,7 @@ nsresult nsWindow::Create(nsIWidget* aParent, const LayoutDeviceIntRect& aRect,
 
   CreateNative();
   ConfigureToplevelWindow();
+  CreateVSyncSource();
 
   // make sure this is the focus widget in the container
   if (shouldFocus) {
@@ -4750,6 +4797,15 @@ void nsWindow::SetWindowClass(const nsAString& xulWinType,
     mGtkWindowAppClass = nullptr;
   }
 
+  RefreshWindowClass();
+}
+
+void nsWindow::UpdateWindowClass(const nsAString& aXulWinClass) {
+  if (!mShell) {
+    return;
+  }
+
+  CopyUTF16toUTF8(aXulWinClass, mGtkWindowAppClass);
   RefreshWindowClass();
 }
 
@@ -5132,7 +5188,19 @@ void nsWindow::SetUrgencyHint(GtkWidget* top_window, bool state) {
   if (!window) {
     return;
   }
-  // TODO: Use xdg-activation on Wayland?
+#ifdef MOZ_WAYLAND
+  // GTK3 has no urgency hint on Wayland (gdk_window_set_urgency_hint() is a
+  // no-op there), so use xdg-activation. The compositor clears the attention
+  // state itself once the window is activated, so there is nothing to undo.
+  if (GdkIsWaylandDisplay()) {
+    if (state) {
+      if (auto* toplevel = AsWaylandToplevel()) {
+        toplevel->RequestAttention();
+      }
+    }
+    return;
+  }
+#endif
   gdk_window_set_urgency_hint(window, state);
 }
 
@@ -5315,22 +5383,6 @@ void nsWindow::KioskLockOnMonitor() {
 
   LOG("nsWindow::KioskLockOnMonitor() locked on %d\n", monitor);
   sGdkWindowFullscreenOnMonitor(GetToplevelGdkWindow(), monitor);
-}
-
-bool nsWindow::IsFullscreenSupported() {
-#if defined(MOZ_X11)
-  if (GdkIsX11Display()) {
-    GdkScreen* screen = gtk_widget_get_screen(mShell);
-    GdkAtom atom = gdk_atom_intern("_NET_WM_STATE_FULLSCREEN", FALSE);
-    return gdk_x11_screen_supports_net_wm_hint(screen, atom);
-  }
-#endif
-#if defined(MOZ_WAYLAND)
-  if (auto* window = AsWaylandToplevel()) {
-    return !window->IsPipWindow();
-  }
-#endif
-  return true;
 }
 
 nsresult nsWindow::MakeFullScreen(bool aFullScreen) {
@@ -6650,6 +6702,54 @@ void nsWindow::DidGetNonBlankPaint() {
       NS_TRANSPARENT);
 }
 
+void nsWindow::CreateCompositor(int aWidth, int aHeight) {
+  // Ensure we are on the parent process.
+  MOZ_ASSERT(XRE_IsParentProcess());
+
+  // It's possible we might reach this before the GPU process has even
+  // been started. Make sure the gfxPlatform is initialized, which is
+  // necessary to create the GPUProcessManager.
+  (void)gfxPlatform::GetPlatform();
+  MOZ_ASSERT(
+      mozilla::gfx::GPUProcessManager::Get(),
+      "Getting the gfxPlatform should have created the GPUProcessManager.");
+
+  // Do the rest of the compositor setup.
+  nsIWidget::CreateCompositor(aWidth, aHeight);
+}
+
+void nsWindow::DestroyCompositor() {
+#ifdef MOZ_WAYLAND
+  CloseNativeLayerRootRemoteWaylandParent();
+#endif
+  nsIWidget::DestroyCompositor();
+}
+
+#ifdef MOZ_WAYLAND
+void nsWindow::CloseNativeLayerRootRemoteWaylandParent() {
+  // The call to Bind was done on the compositor thread, so we need to close
+  // the actor on that thread. The real NativeLayerRoot is shut down on the
+  // main thread afterwards, so no command can reach it after shutdown.
+  RefPtr<NativeLayerRootRemoteWaylandParent> actor =
+      std::move(mNativeLayerRootRemoteWaylandParent);
+  RefPtr<NativeLayerRootWayland> root =
+      std::move(mNativeLayerRootForRemoteWaylandParent);
+  if (!actor) {
+    MOZ_ASSERT(!root);
+    return;
+  }
+  MOZ_ASSERT(CompositorThread());
+  CompositorThread()->Dispatch(NS_NewRunnableFunction(
+      "NativeLayerRootRemoteWaylandParent::Close",
+      [actor = std::move(actor), root = std::move(root)]() mutable {
+        actor->Close();
+        NS_DispatchToMainThread(NS_NewRunnableFunction(
+            "NativeLayerRootWayland::Shutdown",
+            [root = std::move(root)]() { root->Shutdown(); }));
+      }));
+}
+#endif
+
 /* nsWindow::SetCompositorWidgetDelegate() sets remote GtkCompositorWidget
  * to render into with compositor.
  *
@@ -7019,8 +7119,8 @@ nsresult nsWindow::SynthesizeNativeMouseScrollEvent(
     return NS_OK;
   }
 
-  // The delta values are backwards on Linux compared to Windows and Cocoa,
-  // hence the negation.
+  // GDK deltas are positive when scrolling down / to the right, the opposite
+  // of the convention used by this function, hence the negation.
   CreateAndPutGdkScrollEvent(aPoint, -aDeltaX, -aDeltaY);
 
   return NS_OK;
@@ -7099,7 +7199,7 @@ nsresult nsWindow::SynthesizeNativeTouchPoint(
   return NS_OK;
 }
 
-nsresult nsWindow::SynthesizeNativeTouchPadPinch(
+nsresult nsWindow::SynthesizeNativeTouchpadPinch(
     TouchpadGesturePhase aEventPhase, float aScale, LayoutDeviceIntPoint aPoint,
     int32_t aModifierFlags) {
   if (!mGdkWindow) {
@@ -7251,6 +7351,58 @@ nsWindow::GtkWindowDecoration nsWindow::GetSystemGtkWindowDecoration() {
   return sGtkWindowDecoration;
 }
 
+#ifdef MOZ_WAYLAND
+// Creates a NativeLayerRootRemoteWaylandParent which presents layers from the
+// GPU process to aRoot, binds it on the compositor thread, and returns the
+// child endpoint to send to the GPU process in aChildEndpoint.
+static RefPtr<NativeLayerRootRemoteWaylandParent>
+BindNativeLayerRootRemoteWaylandParent(
+    NativeLayerRootWayland* aRoot,
+    const mozilla::ipc::EndpointProcInfo& aGPUProcessInfo,
+    mozilla::ipc::Endpoint<PNativeLayerRemoteChild>* aChildEndpoint) {
+  // The "parent" endpoint connects to this process and the "child" endpoint
+  // connects to the GPU process.
+  mozilla::ipc::Endpoint<PNativeLayerRemoteParent> parentEndpoint;
+  auto rv = PNativeLayerRemote::CreateEndpoints(
+      mozilla::ipc::EndpointProcInfo::Current(), aGPUProcessInfo,
+      &parentEndpoint, aChildEndpoint);
+  MOZ_RELEASE_ASSERT(NS_SUCCEEDED(rv));
+  MOZ_RELEASE_ASSERT(parentEndpoint.IsValid());
+  MOZ_RELEASE_ASSERT(aChildEndpoint->IsValid());
+
+  auto nativeLayerRemoteParent =
+      MakeRefPtr<NativeLayerRootRemoteWaylandParent>(aRoot);
+
+  // Bind the parent endpoint compositor thread.
+  MOZ_ASSERT(CompositorThread());
+
+  Monitor monitor("nsWindow::GetCompositorWidgetInitData");
+  bool didBindParentEndpoint = false;
+
+  CompositorThread()->Dispatch(NS_NewRunnableFunction(
+      "nsWindow::GetCompositorWidgetInitData bind endpoint", [&] {
+        // Bind the endpoint. This has to happen before the child endpoint is
+        // sent to the GPU process.
+        MOZ_ALWAYS_TRUE(parentEndpoint.Bind(nativeLayerRemoteParent));
+        MonitorAutoLock lock(monitor);
+        didBindParentEndpoint = true;
+        lock.Notify();
+      }));
+
+  // Block until the parent endpoint is bound, so that the childEndpoint we
+  // return in our CompositorWidgetInitData is ready to be sent to the GPU
+  // process.
+  {
+    MonitorAutoLock lock(monitor);
+    while (!didBindParentEndpoint) {
+      lock.Wait();
+    }
+  }
+
+  return nativeLayerRemoteParent;
+}
+#endif
+
 void nsWindow::GetCompositorWidgetInitData(
     mozilla::widget::CompositorWidgetInitData* aInitData) {
   MOZ_DIAGNOSTIC_ASSERT(!mIsDestroyed);
@@ -7268,8 +7420,38 @@ void nsWindow::GetCompositorWidgetInitData(
   }
 #endif
 
+  mozilla::ipc::Endpoint<PNativeLayerRemoteChild> childEndpoint;
+#ifdef MOZ_WAYLAND
+  // If we already have an mNativeLayerRootRemoteWaylandParent, close it first.
+  // This happens when we retry after the previous compositor session failed
+  // to be created, or when we fall back to compositing in this process.
+  CloseNativeLayerRootRemoteWaylandParent();
+
+  // Layers are only remoted when compositing happens in the GPU process. When
+  // compositing happens in this process, GtkCompositorWidget creates its own
+  // NativeLayerRootWayland and the child endpoint stays empty.
+  auto* pm = mozilla::gfx::GPUProcessManager::Get();
+  mozilla::ipc::EndpointProcInfo gpuProcessInfo =
+      pm ? pm->GPUEndpointProcInfo()
+         : mozilla::ipc::EndpointProcInfo::Invalid();
+  if (GdkIsWaylandDisplay() &&
+      gpuProcessInfo != mozilla::ipc::EndpointProcInfo::Invalid()) {
+    MOZ_DIAGNOSTIC_ASSERT(GetWaylandSurface());
+    RefPtr surface = GetWaylandSurface();
+    surface->MarkAsRootSurface();
+    RefPtr<NativeLayerRootWayland> root =
+        NativeLayerRootWayland::Create(surface);
+    root->Init();
+    mNativeLayerRootRemoteWaylandParent =
+        BindNativeLayerRootRemoteWaylandParent(root, gpuProcessInfo,
+                                               &childEndpoint);
+    mNativeLayerRootForRemoteWaylandParent = std::move(root);
+  }
+#endif
+
   *aInitData = mozilla::widget::GtkCompositorWidgetInitData(
-      GetX11Window(), displayName, GdkIsX11Display(), GetRoundedClientSize());
+      GetX11Window(), displayName, GdkIsX11Display(), GetRoundedClientSize(),
+      std::move(childEndpoint));
 }
 
 nsresult nsWindow::SetSystemFont(const nsCString& aFontName) {
@@ -7423,12 +7605,6 @@ void nsWindow::OnMap() {
 void nsWindow::OnUnmap() {
   LOG("nsWindow::OnUnmap");
 
-#ifdef MOZ_WAYLAND
-  if (auto* toplevel = AsWaylandToplevel()) {
-    toplevel->ClearPipResources();
-  }
-#endif
-
   {
     mIsMapped = false;
     mHasReceivedSizeAllocate = false;
@@ -7456,6 +7632,8 @@ void nsWindow::OnUnmap() {
   if (mWindowType == WindowType::Popup && !mPopupTemporaryHidden) {
     DestroyLayerManager();
   }
+
+  OnUnmapNative();
 }
 
 void nsWindow::NotifyOcclusionState(OcclusionState aState) {
@@ -7490,7 +7668,7 @@ UniquePtr<WaylandSurfaceLock> nsWindow::LockSurface() {
   if (mIsDestroyed || !mSurface) {
     return nullptr;
   }
-  return std::make_unique<WaylandSurfaceLock>(MOZ_WL_SURFACE(mContainer));
+  return std::make_unique<WaylandSurfaceLock>(mSurface);
 #else
   return nullptr;
 #endif
@@ -7724,7 +7902,11 @@ void nsWindow::SessionRestoreFinished() {
   GList* toplevels = gtk_window_list_toplevels();
   for (GList* item = toplevels; item; item = item->next) {
     nsWindow* window = FromGtkWidget(GTK_WIDGET(item->data));
-    if (window && window->mWaitingToSessionRestore) {
+    if (!window) {
+      continue;
+    }
+    window->mWaitingToFocusRestore = false;
+    if (window->mWaitingToSessionRestore) {
       waitingWindows.AppendElement(window);
     }
   }
@@ -7740,12 +7922,17 @@ void nsWindow::SessionRestoreFinished() {
     }
   }
 
-  if (!gFocusRequestWindow) {
-    return;
+  if (gFocusRequestWindow) {
+    gFocusRequestWindow->SetFocus(gFocusRequestWindowRaise,
+                                  mozilla::dom::CallerType::System);
+    gFocusRequestWindow = nullptr;
   }
-  gFocusRequestWindow->SetFocus(gFocusRequestWindowRaise,
-                                mozilla::dom::CallerType::System);
-  gFocusRequestWindow = nullptr;
+
+  // A launch activation token which no window used, because every window was
+  // restored, must not activate a window opened later.
+  if (nsGTKToolkit* toolkit = nsGTKToolkit::GetToolkit()) {
+    toolkit->SetActivationToken(""_ns);
+  }
 }
 
 // If aForce = true we create a new session if there isn't any one.

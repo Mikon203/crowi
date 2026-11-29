@@ -16,6 +16,8 @@
 .focus-timer {
   @include newtab-card-style;
 
+  isolation: isolate;
+
   .nova-enabled & {
     @include widget-base-style;
   }
@@ -469,7 +471,7 @@
   }
 }
 
-@media (forced-colors: active) {
+@media (forced-colors) {
   .nova-enabled .focus-timer {
     border: 1px solid CanvasText;
 

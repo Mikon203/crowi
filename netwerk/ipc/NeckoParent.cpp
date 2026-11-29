@@ -63,7 +63,6 @@ using mozilla::dom::TCPServerSocketParent;
 using mozilla::dom::TCPSocketParent;
 using mozilla::dom::UDPSocketParent;
 using mozilla::ipc::LoadInfoArgsToLoadInfo;
-using mozilla::ipc::PrincipalInfo;
 #ifdef MOZ_PLACES
 using mozilla::places::PageIconProtocolHandler;
 #endif
@@ -123,28 +122,13 @@ static PBOverrideStatus PBOverrideStatusFromLoadContext(
 }
 
 static already_AddRefed<nsIPrincipal> GetRequestingPrincipal(
-    const LoadInfoArgs& aLoadInfoArgs) {
-  const Maybe<PrincipalInfo>& optionalPrincipalInfo =
-      aLoadInfoArgs.requestingPrincipalInfo();
-
-  if (optionalPrincipalInfo.isNothing()) {
-    return nullptr;
-  }
-
-  const PrincipalInfo& principalInfo = optionalPrincipalInfo.ref();
-
-  auto principalOrErr = PrincipalInfoToPrincipal(principalInfo);
-  return principalOrErr.isOk() ? principalOrErr.unwrap().forget() : nullptr;
-}
-
-static already_AddRefed<nsIPrincipal> GetRequestingPrincipal(
     const HttpChannelCreationArgs& aArgs) {
   if (aArgs.type() != HttpChannelCreationArgs::THttpChannelOpenArgs) {
     return nullptr;
   }
 
   const HttpChannelOpenArgs& args = aArgs.get_HttpChannelOpenArgs();
-  return GetRequestingPrincipal(args.loadInfo());
+  return do_AddRef(args.loadInfo().requestingPrincipal());
 }
 
 void NeckoParent::GetValidatedOriginAttributes(
@@ -392,7 +376,7 @@ static already_AddRefed<nsIPrincipal> GetRequestingPrincipal(
 
   const GeckoViewContentChannelOpenArgs& args =
       aArgs.get_GeckoViewContentChannelOpenArgs();
-  return GetRequestingPrincipal(args.loadInfo());
+  return do_AddRef(args.loadInfo().requestingPrincipal());
 }
 
 already_AddRefed<PGeckoViewContentChannelParent>
@@ -535,28 +519,26 @@ mozilla::ipc::IPCResult NeckoParent::RecvSpeculativeConnect(
 }
 
 mozilla::ipc::IPCResult NeckoParent::RecvHTMLDNSPrefetch(
-    const nsAString& hostname, const bool& isHttps,
-    const OriginAttributes& aOriginAttributes,
+    const nsACString& hostname, const OriginAttributes& aOriginAttributes,
     const nsIDNSService::DNSFlags& flags) {
-  dom::HTMLDNSPrefetch::Prefetch(hostname, isHttps, aOriginAttributes, flags);
+  dom::HTMLDNSPrefetch::Prefetch(hostname, aOriginAttributes, flags);
   return IPC_OK();
 }
 
 mozilla::ipc::IPCResult NeckoParent::RecvHTMLDNSPrefetchBatch(
     nsTArray<HTMLDNSPrefetchArgs>&& aPrefetches) {
   for (const auto& entry : aPrefetches) {
-    dom::HTMLDNSPrefetch::Prefetch(entry.hostname(), entry.isHttps(),
-                                   entry.originAttributes(), entry.flags());
+    dom::HTMLDNSPrefetch::Prefetch(entry.hostname(), entry.originAttributes(),
+                                   entry.flags());
   }
   return IPC_OK();
 }
 
 mozilla::ipc::IPCResult NeckoParent::RecvCancelHTMLDNSPrefetch(
-    const nsAString& hostname, const bool& isHttps,
-    const OriginAttributes& aOriginAttributes,
+    const nsACString& hostname, const OriginAttributes& aOriginAttributes,
     const nsIDNSService::DNSFlags& flags, const nsresult& reason) {
-  dom::HTMLDNSPrefetch::CancelPrefetch(hostname, isHttps, aOriginAttributes,
-                                       flags, reason);
+  dom::HTMLDNSPrefetch::CancelPrefetch(hostname, aOriginAttributes, flags,
+                                       reason);
   return IPC_OK();
 }
 

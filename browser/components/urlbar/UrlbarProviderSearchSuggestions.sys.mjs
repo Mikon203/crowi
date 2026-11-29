@@ -345,7 +345,7 @@ export class UrlbarProviderSearchSuggestions extends UrlbarProvider {
       return /** @type {UrlbarResultCommand[]} */ ([
         {
           name: RESULT_MENU_COMMANDS.TRENDING_BLOCK,
-          l10n: { id: "urlbar-result-menu-trending-dont-show2" },
+          l10n: { id: "urlbar-result-menu-trending-dont-show3" },
         },
         {
           name: "separator",
@@ -681,16 +681,9 @@ export class UrlbarProviderSearchSuggestions extends UrlbarProvider {
     // Remove results in reverse order so the acknowledgment tip isn't removed.
     resultsToRemove.reverse();
     resultsToRemove.forEach(result =>
-      controller.removeResult(
-        result,
-        result == acknowledgedResult
-          ? {
-              acknowledgeDismissalL10n: {
-                id: "urlbar-trending-dismissal-acknowledgment",
-              },
-            }
-          : undefined
-      )
+      controller.removeResult(result, {
+        acknowledgeDismissal: result == acknowledgedResult,
+      })
     );
   }
 }

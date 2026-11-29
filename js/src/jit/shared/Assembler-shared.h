@@ -161,7 +161,7 @@ struct ImmWord {
 
 // Used for 64-bit immediates which do not require relocation.
 struct Imm64 {
-  uint64_t value;
+  int64_t value;
 
   explicit Imm64(int64_t value) : value(value) {}
 
@@ -543,10 +543,10 @@ enum class TargetKind {
 // enabled, reaching an unmarked indirect target will fault.
 
 // An ImmCall/ImmJump target is reached by a call or jump to an immediate
-// address given as a TrampolinePtr or ImmPtr, e.g. call(TrampolinePtr) or
-// jump(ImmPtr). On x86/x64, all JIT code is in a single reservation smaller
-// than 2GB, so these are direct rel32 branches. On other architectures, they
-// may be indirect (e.g. BLR, or an extended jump table entry on ARM64).
+// address, e.g. call(TrampolinePtr), jump(ImmPtr) or farJumpWithPatch(). On
+// x86/x64, all JIT code is in a single reservation smaller than 2GB, so these
+// are direct rel32 branches. On other architectures, they may be indirect (e.g.
+// BLR, or an extended jump table entry on ARM64).
 #if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   ImmCall = None,
   ImmJump = None,
@@ -555,6 +555,17 @@ enum class TargetKind {
   ImmJump = Jump,
 #endif
 };
+
+// The size in bytes of the landing pad emitted by indirectTarget(kind). This is
+// the distance from the returned target offset to the next instruction emitted
+// after it. Any code indirectTarget emits before the target isn't included.
+constexpr uint32_t IndirectTargetLandingPadSize(TargetKind kind) {
+#if defined(JS_HW_INDIRECT_TARGETS) && defined(JS_CODEGEN_ARM64)
+  return kind == TargetKind::None ? 0 : 4;
+#else
+  return 0;
+#endif
+}
 
 }  // namespace jit
 

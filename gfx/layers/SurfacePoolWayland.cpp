@@ -6,6 +6,7 @@
 #include "GLBlitHelper.h"
 #include "mozilla/gfx/DataSurfaceHelpers.h"
 #include "mozilla/webrender/RenderThread.h"
+#include "nsXULAppAPI.h"
 
 #ifdef MOZ_LOGGING
 #  undef LOG
@@ -76,7 +77,7 @@ bool SurfacePoolWayland::CanRecycleSurfaceForRequest(
     const widget::WaylandSurfaceLock* aWaylandSurfaceLock, const IntSize& aSize,
     GLContext* aGL) {
   widget::WaylandSurface* waylandSurface =
-      aWaylandSurfaceLock ? aWaylandSurfaceLock->GetWaylandSurface() : nullptr;
+      aWaylandSurfaceLock ? aWaylandSurfaceLock->GetSurface() : nullptr;
   if (aEntry.mWaylandSurface != waylandSurface) {
     LOGVERBOSE(
         "SurfacePoolWayland::CanRecycleSurfaceForRequest(): can't recycle due "
@@ -132,6 +133,10 @@ RefPtr<WaylandBuffer> SurfacePoolWayland::ObtainBufferFromPool(
   if (aGL) {
     buffer = widget::WaylandBuffer::CreateDMABuf(
         LayoutDeviceIntSize::FromUnknownSize(aSize), aGL, aFormat);
+  } else if (XRE_IsGPUProcess()) {
+    // The parent process can only present DMABuf surfaces.
+    buffer = widget::WaylandBuffer::CreateMappableDMABuf(
+        LayoutDeviceIntSize::FromUnknownSize(aSize), aFormat);
   } else {
     buffer = widget::WaylandBuffer::CreateSHM(
         LayoutDeviceIntSize::FromUnknownSize(aSize), aFormat);
@@ -139,7 +144,7 @@ RefPtr<WaylandBuffer> SurfacePoolWayland::ObtainBufferFromPool(
   if (buffer) {
     RefPtr<widget::WaylandSurface> waylandSurface;
     if (aWaylandSurfaceLock) {
-      waylandSurface = aWaylandSurfaceLock->GetWaylandSurface();
+      waylandSurface = aWaylandSurfaceLock->GetSurface();
     } else if (auto* dmabuf = buffer->GetDMABufSurface()) {
       dmabuf->GlobalRefCountCreate();
     }

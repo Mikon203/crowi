@@ -45,15 +45,29 @@ task-defaults:
             - 'config/mozunit/**'
             - 'python/mach_commands.py'
 
+desktop-theme:
+    description: toolkit/themes/tools unit tests
+    platform:
+        - linux2404-64/opt
+    treeherder:
+        symbol: theme
+    run:
+        using: python-test
+        subsuite: desktop-theme
+    when:
+        files-changed:
+            - 'toolkit/themes/tools/**'
+            - 'python/sites/**'
+
 firefox-ci:
     description: taskcluster/gecko_taskgraph unit tests
     always-target: false
     treeherder:
         symbol: ci
+    # The ci subsuite peaks near the 32 GB of the test workers and gets killed
+    # there from a git checkout, so it runs on the 64 GB build workers.
+    worker-type: b-linux-docker-amd
     run:
-        # Keep cloning from hg until bug 2080077: the ci subsuite hits the
-        # worker memory limit when run from a git checkout.
-        clone-with: hg
         using: python-test
         subsuite: ci
     when:
@@ -217,6 +231,8 @@ mozbase:
     when:
         files-changed:
             - 'testing/mozbase/**'
+            - 'testing/web-platform/*.py'
+            - 'testing/web-platform/python.toml'
             - 'tools/rb/**'
 
 mozharness:
@@ -275,6 +291,22 @@ mozlint:
             - 'python/mozlint/**'
             - 'tools/lint/**'
 
+mozperfcommon:
+    description: testing/performance/mozperfcommon unit tests
+    platform: linux2404-64/opt
+    attributes:
+        code-review: true
+    treeherder:
+        symbol: mpc
+    run:
+        using: python-test
+        subsuite: mozperfcommon
+    when:
+        files-changed:
+            - 'testing/performance/mozperfcommon/**'
+            - 'testing/raptor/**'
+            - 'testing/performance/common/expected_changes.yml'
+
 mozrelease:
     description: python/mozrelease unit tests
     treeherder:
@@ -328,7 +360,6 @@ raptor:
     description: testing/raptor unit tests
     platform:
         - linux2404-64/opt
-        - macosx1470-64/opt
         - macosx1500-aarch64-vms/opt
         - windows11-64/opt
     treeherder:
@@ -338,6 +369,7 @@ raptor:
         subsuite: raptor
     when:
         files-changed:
+            - 'testing/performance/mozperfcommon/**'
             - 'testing/raptor/**'
 
 reftest-harness:
@@ -423,6 +455,22 @@ tryselect:
             - 'taskcluster/requirements.txt'
             - 'tools/tryselect/**'
 
+ts:
+    description: tools/ts unit tests
+    platform:
+        - linux2404-64/opt
+    treeherder:
+        symbol: ts
+    run:
+        using: python-test
+        subsuite: ts
+    when:
+        files-changed:
+            - 'tools/ts/*.py'
+            - 'tools/ts/test/python/**'
+            - 'xpcom/components/gen_static_components.py'
+            - 'xpcom/idl-parser/**'
+
 update-packaging:
     description: tools/update-packaging unit tests
     platform:
@@ -467,8 +515,12 @@ mozbuild:
         files-changed:
             - '**/moz.configure'
             - 'build/moz.configure/**'
+            - 'build/test/python/test_gradle_jvmargs.py'
+            - 'build/test/python/test_gradle_user_home_seed.py'
+            - 'build/test/python/unit.toml'
             - 'config/tests/**'
             - 'dom/bindings/mozwebidlcodegen/**'
+            - 'mobile/android/gradle.py'
             - 'modules/libpref/init/**'
             - 'modules/libpref/test/**'
             - 'python/mach/**'
@@ -499,7 +551,6 @@ mozperftest:
     description: mozperftest unit tests
     platform:
         - linux2404-64/opt
-        - macosx1470-64/opt
         - macosx1500-aarch64-vms/opt
         - windows11-64/opt
     treeherder:
@@ -511,9 +562,6 @@ mozperftest:
             by-platform:
                 linux2404-64/opt:
                     - linux64-node
-                    - browsertime
-                macosx1470-64/opt:
-                    - macosx64-node
                     - browsertime
                 macosx1500-aarch64-vms/opt:
                     - macosx64-aarch64-node
@@ -611,6 +659,21 @@ fxms-schemas:
             - 'browser/components/asrouter/content-src/**/*.schema.json'
             - 'browser/components/asrouter/modules/OnboardingMessageProvider.sys.mjs'
             - 'browser/components/asrouter/modules/PanelTestProvider.sys.mjs'
+
+awsy:
+    description: testing/awsy unit tests
+    platform:
+        - linux2404-64/opt
+        - macosx1470-64/opt
+        - windows11-64/opt
+    treeherder:
+        symbol: awsy
+    run:
+        using: python-test
+        subsuite: awsy
+    when:
+        files-changed:
+            - 'testing/awsy/**'
 
 condprof:
     description: testing/condprofile unit tests

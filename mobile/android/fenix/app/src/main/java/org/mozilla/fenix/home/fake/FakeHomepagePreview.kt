@@ -110,11 +110,23 @@ internal object FakeHomepagePreview {
                     /* no op */
                 }
 
-                override fun onLongfoxEntryPointClicked() {
+                override fun onSportsWidgetMatchesAndResultsClicked() {
                     /* no op */
                 }
 
-                override fun onLongfoxEntryPointShown() {
+                override fun onSportsWidgetMatchClicked() {
+                    /* no op */
+                }
+
+                override fun onSportsWidgetWallpapersClicked() {
+                    /* no op */
+                }
+
+                override fun onSportsWidgetShareClicked(label: String?) {
+                    /* no op */
+                }
+
+                override fun onSportsWidgetRemoveClicked() {
                     /* no op */
                 }
             }
@@ -201,10 +213,6 @@ internal object FakeHomepagePreview {
                 }
 
                 override fun onTopSiteLongClicked(topSite: TopSite) {
-                    /* no op */
-                }
-
-                override fun onShowAllTopSitesClicked() {
                     /* no op */
                 }
 
@@ -297,10 +305,6 @@ internal object FakeHomepagePreview {
     internal val collectionInteractor
         get() =
             object : CollectionInteractor {
-                override fun onCollectionAddTabTapped(collection: TabCollection) {
-                    /* no op */
-                }
-
                 override fun onCollectionOpenTabClicked(tab: Tab) {
                     /* no op */
                 }
@@ -321,18 +325,10 @@ internal object FakeHomepagePreview {
                     /* no op */
                 }
 
-                override fun onRenameCollectionTapped(collection: TabCollection) {
-                    /* no op */
-                }
-
                 override fun onToggleCollectionExpanded(
                     collection: TabCollection,
                     expand: Boolean,
                 ) {
-                    /* no op */
-                }
-
-                override fun onAddTabsToCollectionTapped() {
                     /* no op */
                 }
             }
@@ -487,7 +483,6 @@ internal object FakeHomepagePreview {
         CollectionsState.Content(
             collections = listOf(collection(tabs = listOf(tab()))),
             expandedCollections = setOf(),
-            showSaveTabsToCollection = true,
         )
 
     internal fun collection(tabs: List<Tab> = emptyList()): TabCollection {

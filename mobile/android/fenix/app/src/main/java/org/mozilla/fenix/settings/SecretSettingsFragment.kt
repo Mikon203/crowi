@@ -184,6 +184,18 @@ class SecretSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFra
             onPreferenceChangeListener = SharedPreferenceUpdater()
         }
 
+        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_credit_cards_enable_security_code).apply {
+            isVisible = Config.channel.isNightlyOrDebug
+            isChecked = settings.isCreditCardSecurityCodeEnabled
+            onPreferenceChangeListener =
+                object : SharedPreferenceUpdater() {
+                    override fun onPreferenceChange(preference: Preference, newValue: Any?): Boolean {
+                        context.components.core.engine.settings.creditCardSecurityCodeEnabled = newValue as Boolean
+                        return super.onPreferenceChange(preference, newValue)
+                    }
+                }
+        }
+
         requirePreference<SwitchPreferenceCompat>(R.string.pref_key_hide_collections).apply {
             isChecked = settings.hideCollectionsUi
             onPreferenceChangeListener = SharedPreferenceUpdater()
@@ -201,8 +213,8 @@ class SecretSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFra
             onPreferenceChangeListener = SharedPreferenceUpdater()
         }
 
-        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_show_more_shortcuts).apply {
-            isChecked = settings.showMoreShortcuts
+        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_picture_in_picture_window).apply {
+            isChecked = settings.enablePictureInPictureWindow
             onPreferenceChangeListener = SharedPreferenceUpdater()
         }
 
@@ -338,14 +350,8 @@ class SecretSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFra
             onPreferenceChangeListener = SharedPreferenceUpdater()
         }
 
-        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_shake_to_summarize).apply {
-            isVisible = Config.channel.isNightlyOrDebug
-            isChecked = settings.shakeToSummarizeFeatureFlagEnabled
-            onPreferenceChangeListener = SharedPreferenceUpdater()
-        }
-
         requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_listen_to_page).apply {
-            isVisible = Config.channel.isNightlyOrDebug
+            isVisible = Config.channel.isNightlyOrDebug || Config.channel.isBeta
             isChecked = settings.listenToPageFeatureFlagEnabled
             onPreferenceChangeListener = SharedPreferenceUpdater()
         }
@@ -394,7 +400,7 @@ class SecretSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFra
 
         requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_import_passwords).apply {
             isVisible = Config.channel.isNightlyOrDebug
-            isChecked = settings.importPasswordsFeatureFlagEnabled
+            isChecked = settings.overrideImportPasswordsEnabled
             onPreferenceChangeListener = SharedPreferenceUpdater()
         }
 
@@ -407,16 +413,6 @@ class SecretSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFra
         requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_uninstall_survey).apply {
             isVisible = true
             isChecked = context.components.settings.uninstallSurveyFeatureFlagEnabled
-            onPreferenceChangeListener = SharedPreferenceUpdater()
-        }
-
-        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_oled_theme).apply {
-            isChecked = settings.enableOledTheme
-            onPreferenceChangeListener = SharedPreferenceUpdater()
-        }
-
-        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_pdf_tools).apply {
-            isChecked = settings.enablePdfTools
             onPreferenceChangeListener = SharedPreferenceUpdater()
         }
 
@@ -582,7 +578,7 @@ class SecretSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFra
         }
 
         requirePreference<SwitchPreferenceCompat>(R.string.pref_key_show_tab_groups_in_menu).apply {
-            isVisible = Config.channel.isDebug
+            isVisible = Config.channel.isNightlyOrDebug
             isChecked = settings.showTabGroupsInMenu
             onPreferenceChangeListener = SharedPreferenceUpdater()
         }
@@ -595,11 +591,6 @@ class SecretSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFra
         requirePreference<SwitchPreferenceCompat>(R.string.pref_key_native_share_sheet).apply {
             isVisible = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
             isChecked = settings.nativeShareSheetEnabled
-            onPreferenceChangeListener = SharedPreferenceUpdater()
-        }
-
-        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_longfox).apply {
-            isChecked = settings.longfoxEnabled
             onPreferenceChangeListener = SharedPreferenceUpdater()
         }
 
@@ -629,7 +620,7 @@ class SecretSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFra
         }
 
         requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_menu_customization_screen).apply {
-            isVisible = Config.channel.isDebug
+            isVisible = Config.channel.isNightlyOrDebug
             isChecked = context.components.settings.isMenuCustomizationScreenEnabled
             onPreferenceChangeListener =
                 object : SharedPreferenceUpdater() {
@@ -638,9 +629,18 @@ class SecretSettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFra
                         if (enabled) {
                             context.components.menuCustomizationRepository.warmUp()
                         }
+                        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_tools_menu_customization)
+                            .apply { isVisible = enabled }
+
                         return super.onPreferenceChange(preference, newValue)
                     }
                 }
+        }
+
+        requirePreference<SwitchPreferenceCompat>(R.string.pref_key_enable_tools_menu_customization).apply {
+            isVisible = Config.channel.isNightlyOrDebug && context.components.settings.isMenuCustomizationScreenEnabled
+            isChecked = context.components.settings.isToolsMenuCustomizationEnabled
+            onPreferenceChangeListener = SharedPreferenceUpdater()
         }
     }
 

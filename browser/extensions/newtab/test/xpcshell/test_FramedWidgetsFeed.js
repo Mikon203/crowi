@@ -7,12 +7,15 @@ ChromeUtils.defineESModuleGetters(this, {
   actionTypes: "resource://newtab/common/Actions.mjs",
   sinon: "resource://testing-common/Sinon.sys.mjs",
   FramedWidgetsFeed: "resource://newtab/lib/Widgets/FramedWidgetsFeed.sys.mjs",
+  MerinoTestUtils: "resource://testing-common/MerinoTestUtils.sys.mjs",
 });
 
+MerinoTestUtils.init(this);
+
 const PROD_ENDPOINT =
-  "https://merino.services.mozilla.com/api/v1/widgets/frames";
+  "https://merino.services.mozilla.com/api/v1/widgets/framed";
 const STAGE_ENDPOINT =
-  "https://merino.services.mozilla.com/stage/api/v1/widgets/frames";
+  "https://merino.services.allizom.org/api/v1/widgets/framed";
 const CROSSWORD_URL =
   "https://prod-games-particle.merino.prod.webservices.mozgcp.net/index.html";
 const MANIFEST = {
@@ -46,7 +49,10 @@ function stubMerino(sandbox, feed, result) {
   return feed.merino.fetchFramedWidgets;
 }
 
-function makeFeed(sandbox, { prefs = ENABLED_PREFS, cache = {} } = {}) {
+function makeFeed(
+  sandbox,
+  { prefs = ENABLED_PREFS, cache = {}, nightly = true } = {}
+) {
   const proto = FramedWidgetsFeed.prototype;
   if (!proto.PersistentCache.isSinonProxy) {
     sandbox.stub(proto, "PersistentCache");
@@ -59,6 +65,7 @@ function makeFeed(sandbox, { prefs = ENABLED_PREFS, cache = {} } = {}) {
     getState: () => ({ Prefs: { values: prefs } }),
   };
   feed.cacheSet = set;
+  feed.isNightlyBuild = () => nightly;
   stubMerino(sandbox, feed, { data: MANIFEST, error: null });
   return feed;
 }
@@ -268,6 +275,31 @@ add_task(async function test_endpoint_follows_environment() {
   sandbox.restore();
 });
 
+add_task(async function test_stage_outside_nightly_needs_allowlist() {
+  const sandbox = sinon.createSandbox();
+  const prefs = { ...ENABLED_PREFS, "widgets.framed.environment": "stage" };
+  const feed = makeFeed(sandbox, { prefs, nightly: false });
+  Assert.equal(feed.getEnvironment(), "prod", "Falls back to prod");
+  Assert.equal(feed.getEndpoint(), PROD_ENDPOINT, "Fetches prod");
+
+  prefs["discoverystream.endpoints"] += ",https://merino.services.allizom.org/";
+  Assert.equal(feed.getEndpoint(), STAGE_ENDPOINT, "Stage once allowlisted");
+  sandbox.restore();
+});
+
+add_task(async function test_nightly_stage_must_be_stage_merino() {
+  const sandbox = sinon.createSandbox();
+  const feed = makeFeed(sandbox, {
+    prefs: {
+      ...ENABLED_PREFS,
+      "widgets.framed.environment": "stage",
+      "widgets.framed.endpoint.stage": "https://evil.example.com/framed",
+    },
+  });
+  Assert.equal(feed.getEndpoint(), PROD_ENDPOINT, "Falls back to prod");
+  sandbox.restore();
+});
+
 add_task(async function test_environment_change_refetches() {
   const sandbox = sinon.createSandbox();
   const prefs = { ...ENABLED_PREFS };
@@ -387,4 +419,29 @@ add_task(async function test_skips_when_no_framed_widget_enabled() {
   Assert.ok(!lastUpdate(feed), "Does not broadcast");
   Assert.ok(!feed.loaded, "Stays unloaded");
   sandbox.restore();
+});
+
+add_task(async function test_merino_client_sends_source_and_locale() {
+  await MerinoTestUtils.server.start();
+  MerinoTestUtils.server.reset();
+
+  const client = new FramedWidgetsFeed().MerinoClient("FRAMED_TEST");
+  const { data, error } = await client.fetchFramedWidgets({
+    source: "newtab",
+    endpointUrl: MerinoTestUtils.server.url.toString(),
+    locale: "fr",
+  });
+
+  Assert.equal(error, null, "No error on a successful fetch");
+  Assert.ok(data, "The response body comes back as data");
+  Assert.equal(MerinoTestUtils.server.requests.length, 1, "One request made");
+  const [request] = MerinoTestUtils.server.requests;
+  const params = new URLSearchParams(request.queryString);
+  Assert.equal(params.get("source"), "newtab", "The source param is set");
+  Assert.equal(params.get("locale"), "fr", "The locale param is set");
+  Assert.equal(
+    request.getHeader("Accept-Language"),
+    "fr",
+    "The Accept-Language header is sent"
+  );
 });

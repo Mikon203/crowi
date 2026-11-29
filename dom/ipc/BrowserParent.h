@@ -262,6 +262,8 @@ class BrowserParent final : public PBrowserParent,
 
   void CacheFrameLoader(nsFrameLoader* aFrameLoader);
 
+  void SetOwnerFrameLoader(nsFrameLoader* aFrameLoader);
+
   void Destroy();
 
   void RemoveWindowListeners();
@@ -278,6 +280,9 @@ class BrowserParent final : public PBrowserParent,
   // TODO: Use MOZ_CAN_RUN_SCRIPT when it gains IPDL support (bug 1539864)
   MOZ_CAN_RUN_SCRIPT_BOUNDARY mozilla::ipc::IPCResult RecvReplyKeyEvent(
       const WidgetKeyboardEvent& aEvent, const nsID& aUUID);
+  // TODO: Use MOZ_CAN_RUN_SCRIPT when it gains IPDL support (bug 1539864)
+  MOZ_CAN_RUN_SCRIPT_BOUNDARY mozilla::ipc::IPCResult RecvReplyMouseEvent(
+      bool aDefaultPrevented, const nsID& aUUID);
 
   // TODO: Use MOZ_CAN_RUN_SCRIPT when it gains IPDL support (bug 1539864)
   MOZ_CAN_RUN_SCRIPT_BOUNDARY mozilla::ipc::IPCResult RecvAccessKeyNotHandled(
@@ -522,7 +527,7 @@ class BrowserParent final : public PBrowserParent,
       const LayoutDeviceIntPoint& aPoint, const double& aPointerPressure,
       const uint32_t& aPointerOrientation, const Maybe<uint64_t>& aCallbackId);
 
-  mozilla::ipc::IPCResult RecvSynthesizeNativeTouchPadPinch(
+  mozilla::ipc::IPCResult RecvSynthesizeNativeTouchpadPinch(
       const TouchpadGesturePhase& aEventPhase, const float& aScale,
       const LayoutDeviceIntPoint& aPoint, const int32_t& aModifierFlags);
 
@@ -701,6 +706,9 @@ class BrowserParent final : public PBrowserParent,
   bool GetHasLayers();
   bool GetRenderLayers();
   void SetRenderLayers(bool aRenderLayers);
+  // The epoch of the last RenderLayers request sent to the child.
+  uint64_t GetRenderLayersEpoch() const { return mRenderLayersEpoch; }
+  uint64_t NextRenderLayersEpoch() { return ++mRenderLayersEpoch; }
   bool GetPriorityHint();
   void SetPriorityHint(bool aPriorityHint);
   void PreserveLayers(bool aPreserveLayers);
@@ -885,7 +893,8 @@ class BrowserParent final : public PBrowserParent,
   // We keep a strong reference to the frameloader after we've sent the
   // Destroy message and before we've received __delete__. This allows us to
   // dispatch message manager messages during this time.
-  RefPtr<nsFrameLoader> mFrameLoader;
+  RefPtr<nsFrameLoader> mDestroyingFrameLoader;
+  WeakPtr<nsFrameLoader> mOwnerFrameLoader;
   uint32_t mChromeFlags;
 
   // Pointer back to BrowserBridgeParent if there is one associated with
@@ -927,6 +936,8 @@ class BrowserParent final : public PBrowserParent,
     CopyableTArray<AlternativeCharCode> mAlternativeCharCodes;
   };
   nsTArray<SentKeyEventData> mWaitingReplyKeyboardEvents;
+  struct SentMouseEventData;
+  nsTArray<SentMouseEventData> mWaitingReplyMouseEvents;
 
   LayoutDeviceIntRect mRect;
   LayoutDeviceIntSize mDimensions;
@@ -970,6 +981,8 @@ class BrowserParent final : public PBrowserParent,
   nsIWidget::Cursor mCursor;
 
   nsTArray<nsString> mVerifyDropLinks;
+
+  uint64_t mRenderLayersEpoch = 0;
 
 #ifdef DEBUG
   int32_t mActiveSuppressDisplayportCount = 0;

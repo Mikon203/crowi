@@ -24,6 +24,7 @@
 #include "api/data_channel_interface.h"
 #include "api/legacy_stats_types.h"
 #include "api/media_stream_interface.h"
+#include "api/media_types.h"
 #include "api/peer_connection_interface.h"
 #include "api/rtp_sender_interface.h"
 #include "api/scoped_refptr.h"
@@ -31,12 +32,12 @@
 #include "media/base/media_channel.h"
 #include "p2p/base/connection_info.h"
 #include "p2p/base/ice_transport_internal.h"
-#include "pc/media_stream.h"
 #include "pc/peer_connection_internal.h"
 #include "pc/sctp_data_channel.h"
 #include "pc/test/fake_peer_connection_for_stats.h"
 #include "pc/test/fake_video_track_source.h"
 #include "pc/test/legacy_stats_collector_test_helpers.h"
+#include "pc/test/mock_rtp_sender_internal.h"
 #include "pc/transport_stats.h"
 #include "pc/video_track.h"
 #include "rtc_base/checks.h"
@@ -46,36 +47,25 @@
 #include "rtc_base/null_socket_server.h"
 #include "rtc_base/socket_address.h"
 #include "rtc_base/ssl_certificate.h"
-#include "rtc_base/system/plan_b_only.h"
 #include "rtc_base/thread.h"
 #include "test/gmock.h"
 #include "test/gtest.h"
 
 namespace webrtc {
 
+using ::testing::Return;
 using ::testing::UnorderedElementsAre;
 
-class StatsCollectorTrackTest : public LegacyStatsCollectorTest,
-                                public ::testing::WithParamInterface<bool> {
+class StatsCollectorTrackTest : public LegacyStatsCollectorTest {
  public:
   // Adds a outgoing video track with a given SSRC into the stats.
-  // If GetParam() returns true, the track is also inserted into the local
-  // stream, which is created if necessary.
   void AddOutgoingVideoTrack(FakePeerConnectionForStats* pc,
                              LegacyStatsCollector* stats) {
     video_track_ = VideoTrack::Create(
         kLocalTrackId, FakeVideoTrackSource::Create(), Thread::Current());
-    if (GetParam()) {
-      if (!stream_)
-        stream_ = MediaStream::Create("streamid");
-      stream_->AddTrack(video_track());
-      stats->AddStream(stream_.get());
-    } else {
-      stats->AddTrack(video_track_.get());
-    }
-    RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-    pc->AddSender(CreateMockSender(video_track_, kSsrcOfTrack));
-    RTC_ALLOW_PLAN_B_DEPRECATION_END();
+    stats->AddTrack(video_track_.get());
+    pc->AddRtpTransceiver(MediaType::VIDEO,
+                          CreateMockSender(video_track_, kSsrcOfTrack));
   }
 
   // Adds a incoming video track with a given SSRC into the stats.
@@ -83,61 +73,33 @@ class StatsCollectorTrackTest : public LegacyStatsCollectorTest,
                              LegacyStatsCollector* stats) {
     video_track_ = VideoTrack::Create(
         kRemoteTrackId, FakeVideoTrackSource::Create(), Thread::Current());
-    if (GetParam()) {
-      stream_ = MediaStream::Create("streamid");
-      stream_->AddTrack(video_track());
-      stats->AddStream(stream_.get());
-    } else {
-      stats->AddTrack(video_track_.get());
-    }
-    RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-    pc->AddReceiver(CreateMockReceiver(video_track_, kSsrcOfTrack));
-    RTC_ALLOW_PLAN_B_DEPRECATION_END();
+    stats->AddTrack(video_track_.get());
+    pc->AddRtpTransceiver(MediaType::VIDEO, /*sender=*/nullptr,
+                          CreateMockReceiver(video_track_, kSsrcOfTrack));
   }
 
   // Adds a outgoing audio track with a given SSRC into the stats,
   // and register it into the stats object.
-  // If GetParam() returns true, the track is also inserted into the local
-  // stream, which is created if necessary.
   scoped_refptr<RtpSenderInterface> AddOutgoingAudioTrack(
       FakePeerConnectionForStats* pc,
       LegacyStatsCollector* stats) {
     audio_track_ = CreateFakeAudioTrack(kLocalTrackId, true);
-    if (GetParam()) {
-      if (!stream_)
-        stream_ = MediaStream::Create("streamid");
-      stream_->AddTrack(audio_track());
-      stats->AddStream(stream_.get());
-    } else {
-      stats->AddTrack(audio_track_.get());
-    }
-    RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-    auto sender = pc->AddSender(CreateMockSender(audio_track_, kSsrcOfTrack));
-    RTC_ALLOW_PLAN_B_DEPRECATION_END();
-    return sender;
+    stats->AddTrack(audio_track_.get());
+    return pc
+        ->AddRtpTransceiver(MediaType::AUDIO,
+                            CreateMockSender(audio_track_, kSsrcOfTrack))
+        ->sender();
   }
 
   // Adds a incoming audio track with a given SSRC into the stats.
   void AddIncomingAudioTrack(FakePeerConnectionForStats* pc,
                              LegacyStatsCollector* stats) {
     audio_track_ = CreateFakeAudioTrack(kRemoteTrackId, true);
-    if (GetParam()) {
-      if (stream_ == nullptr)
-        stream_ = MediaStream::Create("streamid");
-      stream_->AddTrack(audio_track());
-      stats->AddStream(stream_.get());
-    } else {
-      stats->AddTrack(audio_track_.get());
-    }
-    RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-    pc->AddReceiver(CreateMockReceiver(audio_track_, kSsrcOfTrack));
-    RTC_ALLOW_PLAN_B_DEPRECATION_END();
+    stats->AddTrack(audio_track_.get());
+    pc->AddRtpTransceiver(MediaType::AUDIO, /*sender=*/nullptr,
+                          CreateMockReceiver(audio_track_, kSsrcOfTrack));
   }
 
-  scoped_refptr<AudioTrackInterface> audio_track() { return audio_track_; }
-  scoped_refptr<VideoTrackInterface> video_track() { return video_track_; }
-
-  scoped_refptr<MediaStream> stream_;
   scoped_refptr<VideoTrack> video_track_;
   scoped_refptr<AudioTrackInterface> audio_track_;
 };
@@ -254,7 +216,7 @@ TEST_F(LegacyStatsCollectorTest, ExtractDataInfo) {
 }
 
 // This test verifies that 64-bit counters are passed successfully.
-TEST_P(StatsCollectorTrackTest, BytesCounterHandles64Bits) {
+TEST_F(StatsCollectorTrackTest, BytesCounterHandles64Bits) {
   // The number of bytes must be larger than 0xFFFFFFFF for this test.
   constexpr int64_t kBytesSent = 12345678901234LL;
 
@@ -270,9 +232,7 @@ TEST_P(StatsCollectorTrackTest, BytesCounterHandles64Bits) {
 
   AddOutgoingVideoTrack(pc.get(), stats.get());
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVideoChannel("video", "transport", video_info);
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
   StatsReports reports;
@@ -284,7 +244,7 @@ TEST_P(StatsCollectorTrackTest, BytesCounterHandles64Bits) {
 }
 
 // Test that audio BWE information is reported via stats.
-TEST_P(StatsCollectorTrackTest, AudioBandwidthEstimationInfoIsReported) {
+TEST_F(StatsCollectorTrackTest, AudioBandwidthEstimationInfoIsReported) {
   // Set up an SSRC just to test that we get both kinds of stats back: SSRC and
   // BWE.
   constexpr int64_t kBytesSent = 12345678901234LL;
@@ -304,9 +264,7 @@ TEST_P(StatsCollectorTrackTest, AudioBandwidthEstimationInfoIsReported) {
 
   AddOutgoingAudioTrack(pc.get(), stats.get());
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   auto voice_media_channels = pc->AddVoiceChannel("audio", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
   voice_media_channels.first->SetStats(voice_info);
   voice_media_channels.second->SetStats(voice_info);
 
@@ -336,7 +294,7 @@ TEST_P(StatsCollectorTrackTest, AudioBandwidthEstimationInfoIsReported) {
 }
 
 // Test that video BWE information is reported via stats.
-TEST_P(StatsCollectorTrackTest, VideoBandwidthEstimationInfoIsReported) {
+TEST_F(StatsCollectorTrackTest, VideoBandwidthEstimationInfoIsReported) {
   // Set up an SSRC just to test that we get both kinds of stats back: SSRC and
   // BWE.
   constexpr int64_t kBytesSent = 12345678901234LL;
@@ -357,9 +315,7 @@ TEST_P(StatsCollectorTrackTest, VideoBandwidthEstimationInfoIsReported) {
 
   AddOutgoingVideoTrack(pc.get(), stats.get());
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVideoChannel("video", "transport", video_info);
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   Call::Stats call_stats;
   call_stats.send_bandwidth_bps = kSendBandwidth;
@@ -419,14 +375,12 @@ TEST_F(LegacyStatsCollectorTest, OnlyOneSessionObjectExists) {
 
 // This test verifies that the empty track report exists in the returned stats
 // without calling StatsCollector::UpdateStats.
-TEST_P(StatsCollectorTrackTest, TrackObjectExistsWithoutUpdateStats) {
+TEST_F(StatsCollectorTrackTest, TrackObjectExistsWithoutUpdateStats) {
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
   AddOutgoingVideoTrack(pc.get(), stats.get());
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVideoChannel("video", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   // Verfies the existence of the track report.
   StatsReports reports;
@@ -443,7 +397,7 @@ TEST_P(StatsCollectorTrackTest, TrackObjectExistsWithoutUpdateStats) {
 
 // This test verifies that the empty track report exists in the returned stats
 // when StatsCollector::UpdateStats is called with ssrc stats.
-TEST_P(StatsCollectorTrackTest, TrackAndSsrcObjectExistAfterUpdateSsrcStats) {
+TEST_F(StatsCollectorTrackTest, TrackAndSsrcObjectExistAfterUpdateSsrcStats) {
   constexpr int64_t kBytesSent = 12345678901234LL;
 
   auto pc = CreatePeerConnection();
@@ -458,9 +412,7 @@ TEST_P(StatsCollectorTrackTest, TrackAndSsrcObjectExistAfterUpdateSsrcStats) {
 
   AddOutgoingVideoTrack(pc.get(), stats.get());
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVideoChannel("video", "transport", video_info);
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
   StatsReports reports;
@@ -499,7 +451,7 @@ TEST_P(StatsCollectorTrackTest, TrackAndSsrcObjectExistAfterUpdateSsrcStats) {
 
 // This test verifies that an SSRC object has the identifier of a Transport
 // stats object, and that this transport stats object exists in stats.
-TEST_P(StatsCollectorTrackTest, TransportObjectLinkedFromSsrcObject) {
+TEST_F(StatsCollectorTrackTest, TransportObjectLinkedFromSsrcObject) {
   constexpr int64_t kBytesSent = 12345678901234LL;
 
   auto pc = CreatePeerConnection();
@@ -514,9 +466,7 @@ TEST_P(StatsCollectorTrackTest, TransportObjectLinkedFromSsrcObject) {
 
   AddOutgoingVideoTrack(pc.get(), stats.get());
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVideoChannel("video", "transport", video_info);
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
   StatsReports reports;
@@ -545,14 +495,12 @@ TEST_P(StatsCollectorTrackTest, TransportObjectLinkedFromSsrcObject) {
 
 // This test verifies that a remote stats object will not be created for
 // an outgoing SSRC where remote stats are not returned.
-TEST_P(StatsCollectorTrackTest, RemoteSsrcInfoIsAbsent) {
+TEST_F(StatsCollectorTrackTest, RemoteSsrcInfoIsAbsent) {
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
   AddOutgoingVideoTrack(pc.get(), stats.get());
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVideoChannel("video", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
   StatsReports reports;
@@ -565,7 +513,7 @@ TEST_P(StatsCollectorTrackTest, RemoteSsrcInfoIsAbsent) {
 
 // This test verifies that a remote stats object will be created for
 // an outgoing SSRC where stats are returned.
-TEST_P(StatsCollectorTrackTest, RemoteSsrcInfoIsPresent) {
+TEST_F(StatsCollectorTrackTest, RemoteSsrcInfoIsPresent) {
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
@@ -580,9 +528,7 @@ TEST_P(StatsCollectorTrackTest, RemoteSsrcInfoIsPresent) {
 
   AddOutgoingVideoTrack(pc.get(), stats.get());
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVideoChannel("video", "transport", video_info);
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
   StatsReports reports;
@@ -596,7 +542,7 @@ TEST_P(StatsCollectorTrackTest, RemoteSsrcInfoIsPresent) {
 
 // This test verifies that the empty track report exists in the returned stats
 // when StatsCollector::UpdateStats is called with ssrc stats.
-TEST_P(StatsCollectorTrackTest, ReportsFromRemoteTrack) {
+TEST_F(StatsCollectorTrackTest, ReportsFromRemoteTrack) {
   constexpr int64_t kNumOfPacketsConcealed = 54321;
 
   auto pc = CreatePeerConnection();
@@ -610,9 +556,7 @@ TEST_P(StatsCollectorTrackTest, ReportsFromRemoteTrack) {
 
   AddIncomingVideoTrack(pc.get(), stats.get());
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVideoChannel("video", "transport", video_info);
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
   StatsReports reports;
@@ -675,9 +619,7 @@ TEST_F(LegacyStatsCollectorTest, IceCandidateReport) {
   TransportChannelStats channel_stats;
   channel_stats.ice_transport_stats.connection_infos.push_back(connection_info);
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVoiceChannel("audio", kTransportName);
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
   pc->SetTransportStats(kTransportName, channel_stats);
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
@@ -808,9 +750,7 @@ TEST_F(LegacyStatsCollectorTest, NoTransport) {
 
   // This will cause the fake PeerConnection to generate a TransportStats entry
   // but with only a single dummy TransportChannelStats.
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVoiceChannel("audio", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
   StatsReports reports;
@@ -858,7 +798,7 @@ TEST_F(LegacyStatsCollectorTest, UnsupportedDigestIgnored) {
 
 // This test verifies that a local stats object can get statistics via
 // AudioTrackInterface::GetStats() method.
-TEST_P(StatsCollectorTrackTest, GetStatsFromLocalAudioTrack) {
+TEST_F(StatsCollectorTrackTest, GetStatsFromLocalAudioTrack) {
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
@@ -872,9 +812,7 @@ TEST_P(StatsCollectorTrackTest, GetStatsFromLocalAudioTrack) {
   VoiceMediaInfo voice_info;
   voice_info.senders.push_back(voice_sender_info);
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   auto voice_media_channels = pc->AddVoiceChannel("audio", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
   voice_media_channels.first->SetStats(voice_info);
   voice_media_channels.second->SetStats(voice_info);
 
@@ -890,7 +828,7 @@ TEST_P(StatsCollectorTrackTest, GetStatsFromLocalAudioTrack) {
 
 // This test verifies that audio receive streams populate stats reports
 // correctly.
-TEST_P(StatsCollectorTrackTest, GetStatsFromRemoteStream) {
+TEST_F(StatsCollectorTrackTest, GetStatsFromRemoteStream) {
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
@@ -902,9 +840,7 @@ TEST_P(StatsCollectorTrackTest, GetStatsFromRemoteStream) {
   VoiceMediaInfo voice_info;
   voice_info.receivers.push_back(voice_receiver_info);
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   auto voice_media_channels = pc->AddVoiceChannel("audio", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
   voice_media_channels.first->SetStats(voice_info);
   voice_media_channels.second->SetStats(voice_info);
 
@@ -914,7 +850,7 @@ TEST_P(StatsCollectorTrackTest, GetStatsFromRemoteStream) {
 
 // This test verifies that a local stats object won't update its statistics
 // after a RemoveLocalAudioTrack() call.
-TEST_P(StatsCollectorTrackTest, GetStatsAfterRemoveAudioStream) {
+TEST_F(StatsCollectorTrackTest, GetStatsAfterRemoveAudioStream) {
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
@@ -926,9 +862,7 @@ TEST_P(StatsCollectorTrackTest, GetStatsAfterRemoveAudioStream) {
   VoiceMediaInfo voice_info;
   voice_info.senders.push_back(voice_sender_info);
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   auto voice_media_channels = pc->AddVoiceChannel("audio", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
   voice_media_channels.first->SetStats(voice_info);
   voice_media_channels.second->SetStats(voice_info);
 
@@ -958,24 +892,24 @@ TEST_P(StatsCollectorTrackTest, GetStatsAfterRemoveAudioStream) {
 
 // This test verifies that when ongoing and incoming audio tracks are using
 // the same ssrc, they populate stats reports correctly.
-TEST_P(StatsCollectorTrackTest, LocalAndRemoteTracksWithSameSsrc) {
+TEST_F(StatsCollectorTrackTest, LocalAndRemoteTracksWithSameSsrc) {
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
-  // Create a local stream with a local audio track and adds it to the stats.
-  AddOutgoingAudioTrack(pc.get(), stats.get());
+  // Create a local audio track and add it to the stats.
+  audio_track_ = CreateFakeAudioTrack(kLocalTrackId, true);
+  stats->AddTrack(audio_track_.get());
   stats->AddLocalAudioTrack(audio_track_.get(), kSsrcOfTrack);
 
-  // Create a remote stream with a remote audio track and adds it to the stats.
-  scoped_refptr<MediaStream> remote_stream(
-      MediaStream::Create("remotestreamid"));
+  // Create a remote audio track and add it to the stats.
   scoped_refptr<AudioTrackInterface> remote_track =
       CreateFakeAudioTrack(kRemoteTrackId, true);
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-  pc->AddReceiver(CreateMockReceiver(remote_track, kSsrcOfTrack));
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
-  remote_stream->AddTrack(remote_track);
-  stats->AddStream(remote_stream.get());
+  stats->AddTrack(remote_track.get());
+
+  // The local and the remote track share a transceiver.
+  pc->AddRtpTransceiver(MediaType::AUDIO,
+                        CreateMockSender(audio_track_, kSsrcOfTrack),
+                        CreateMockReceiver(remote_track, kSsrcOfTrack));
 
   VoiceSenderInfo voice_sender_info;
   InitVoiceSenderInfo(&voice_sender_info);
@@ -993,9 +927,7 @@ TEST_P(StatsCollectorTrackTest, LocalAndRemoteTracksWithSameSsrc) {
   voice_info.receivers.push_back(voice_receiver_info);
 
   // Instruct the session to return stats containing the transport channel.
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   auto voice_media_channels = pc->AddVoiceChannel("audio", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
   voice_media_channels.first->SetStats(voice_info);
   voice_media_channels.second->SetStats(voice_info);
 
@@ -1028,7 +960,7 @@ TEST_P(StatsCollectorTrackTest, LocalAndRemoteTracksWithSameSsrc) {
 }
 
 // This test verifies that stats are correctly set in video send ssrc stats.
-TEST_P(StatsCollectorTrackTest, VerifyVideoSendSsrcStats) {
+TEST_F(StatsCollectorTrackTest, VerifyVideoSendSsrcStats) {
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
@@ -1041,9 +973,7 @@ TEST_P(StatsCollectorTrackTest, VerifyVideoSendSsrcStats) {
   VideoMediaInfo video_info;
   video_info.aggregated_senders.push_back(video_sender_info);
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVideoChannel("video", "transport", video_info);
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
   StatsReports reports;
@@ -1057,7 +987,7 @@ TEST_P(StatsCollectorTrackTest, VerifyVideoSendSsrcStats) {
 }
 
 // This test verifies that stats are correctly set in video receive ssrc stats.
-TEST_P(StatsCollectorTrackTest, VerifyVideoReceiveSsrcStatsNew) {
+TEST_F(StatsCollectorTrackTest, VerifyVideoReceiveSsrcStatsNew) {
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
@@ -1070,9 +1000,7 @@ TEST_P(StatsCollectorTrackTest, VerifyVideoReceiveSsrcStatsNew) {
   VideoMediaInfo video_info;
   video_info.receivers.push_back(video_receiver_info);
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   pc->AddVideoChannel("video", "transport", video_info);
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
   StatsReports reports;
@@ -1087,39 +1015,24 @@ TEST_P(StatsCollectorTrackTest, VerifyVideoReceiveSsrcStatsNew) {
 
 // This test verifies that the audio/video related stats which are -1 initially
 // will be filtered out.
-TEST_P(StatsCollectorTrackTest, FilterOutNegativeInitialValues) {
-  // This test uses streams, but only works for the stream case.
-  if (!GetParam()) {
-    return;
-  }
-
+TEST_F(StatsCollectorTrackTest, FilterOutNegativeInitialValues) {
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
-  // Create a local stream with a local audio track and adds it to the stats.
-  stream_ = MediaStream::Create("streamid");
+  // Create a local audio track and add it to the stats.
   auto local_track = CreateFakeAudioTrack(kLocalTrackId, false);
-  stream_->AddTrack(scoped_refptr<AudioTrackInterface>(local_track.get()));
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-  pc->AddSender(CreateMockSender(local_track, kSsrcOfTrack));
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
-  if (GetParam()) {
-    stats->AddStream(stream_.get());
-  }
+  stats->AddTrack(local_track.get());
   stats->AddLocalAudioTrack(local_track.get(), kSsrcOfTrack);
 
-  // Create a remote stream with a remote audio track and adds it to the stats.
-  scoped_refptr<MediaStream> remote_stream(
-      MediaStream::Create("remotestreamid"));
+  // Create a remote audio track and add it to the stats.
   scoped_refptr<AudioTrackInterface> remote_track =
       CreateFakeAudioTrack(kRemoteTrackId, false);
-  remote_stream->AddTrack(remote_track);
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-  pc->AddReceiver(CreateMockReceiver(remote_track, kSsrcOfTrack));
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
-  if (GetParam()) {
-    stats->AddStream(remote_stream.get());
-  }
+  stats->AddTrack(remote_track.get());
+
+  // The local and the remote track share a transceiver.
+  pc->AddRtpTransceiver(MediaType::AUDIO,
+                        CreateMockSender(local_track, kSsrcOfTrack),
+                        CreateMockReceiver(remote_track, kSsrcOfTrack));
 
   VoiceSenderInfo voice_sender_info;
   voice_sender_info.add_ssrc(kSsrcOfTrack);
@@ -1130,7 +1043,7 @@ TEST_P(StatsCollectorTrackTest, FilterOutNegativeInitialValues) {
   voice_sender_info.jitter_ms = -1;
 
   // Some of the contents in `voice_sender_info` needs to be updated from the
-  // `audio_track_`.
+  // `local_track`.
   UpdateVoiceSenderInfoFromAudioTrack(local_track.get(), &voice_sender_info,
                                       true);
 
@@ -1144,9 +1057,7 @@ TEST_P(StatsCollectorTrackTest, FilterOutNegativeInitialValues) {
   voice_info.senders.push_back(voice_sender_info);
   voice_info.receivers.push_back(voice_receiver_info);
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   auto voice_media_channels = pc->AddVoiceChannel("voice", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
   voice_media_channels.first->SetStats(voice_info);
   voice_media_channels.second->SetStats(voice_info);
 
@@ -1183,55 +1094,41 @@ TEST_P(StatsCollectorTrackTest, FilterOutNegativeInitialValues) {
                         &value_in_report));
 }
 
-// This test verifies that when two outgoing audio tracks are using the same
-// ssrc at different times, they populate stats reports correctly.
-// TODO(xians): Figure out if it is possible to encapsulate the setup and
-// avoid duplication of code in test cases.
-TEST_P(StatsCollectorTrackTest, TwoLocalTracksWithSameSsrc) {
-  // This test only makes sense when we're using streams.
-  if (!GetParam()) {
-    return;
-  }
+// This test verifies that when the track of a sender is replaced, as
+// RTCRtpSender.replaceTrack() does, the new track populates the stats reports
+// for the SSRC of the sender.
+TEST_F(StatsCollectorTrackTest, TwoLocalTracksWithSameSsrc) {
+  constexpr char kNewTrackId[] = "new_track_id";
 
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
-  // Create a local stream with a local audio track and adds it to the stats.
-  auto sender = AddOutgoingAudioTrack(pc.get(), stats.get());
+  // Create a local audio track and add it to the stats.
+  audio_track_ = CreateFakeAudioTrack(kLocalTrackId, true);
+  stats->AddTrack(audio_track_.get());
   stats->AddLocalAudioTrack(audio_track_.get(), kSsrcOfTrack);
+  scoped_refptr<MockRtpSenderInternal> sender =
+      CreateMockSender(audio_track_, kSsrcOfTrack);
+  pc->AddRtpTransceiver(MediaType::AUDIO, sender);
 
   VoiceSenderInfo voice_sender_info;
   InitVoiceSenderInfo(&voice_sender_info);
   UpdateVoiceSenderInfoFromAudioTrack(audio_track_.get(), &voice_sender_info,
                                       false);
-  voice_sender_info.add_ssrc(kSsrcOfTrack);
   VoiceMediaInfo voice_info;
   voice_info.senders.push_back(voice_sender_info);
 
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
   auto voice_media_channels = pc->AddVoiceChannel("voice", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
   voice_media_channels.first->SetStats(voice_info);
   voice_media_channels.second->SetStats(voice_info);
 
   StatsReports reports;  // returned values.
   VerifyAudioTrackStats(audio_track_.get(), stats.get(), voice_info, &reports);
 
-  // Remove the previous audio track from the stream.
-  stream_->RemoveTrack(audio_track());
-  stats->RemoveLocalAudioTrack(audio_track_.get(), kSsrcOfTrack);
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-  pc->RemoveSender(sender);
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
-
-  // Create a new audio track and adds it to the stream and stats.
-  static const std::string kNewTrackId = "new_track_id";
+  // Replace the track of the sender. The SSRC stays the same.
   auto new_audio_track = CreateFakeAudioTrack(kNewTrackId, true);
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-  pc->AddSender(CreateMockSender(new_audio_track, kSsrcOfTrack));
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
-  stream_->AddTrack(scoped_refptr<AudioTrackInterface>(new_audio_track.get()));
-
+  EXPECT_CALL(*sender, track()).WillRepeatedly(Return(new_audio_track));
+  stats->RemoveLocalAudioTrack(audio_track_.get(), kSsrcOfTrack);
   stats->AddLocalAudioTrack(new_audio_track.get(), kSsrcOfTrack);
   stats->InvalidateCache();
 
@@ -1252,40 +1149,38 @@ TEST_P(StatsCollectorTrackTest, TwoLocalTracksWithSameSsrc) {
 // Test that if there are two local senders with the same track then two SSRC
 // reports will be created, one for each sender, with the same track ID and one
 // track report will be created for the shared track.
-TEST_P(StatsCollectorTrackTest, TwoLocalSendersWithSameTrack) {
+TEST_F(StatsCollectorTrackTest, TwoLocalSendersWithSameTrack) {
   constexpr uint32_t kFirstSsrc = 22;
   constexpr uint32_t kSecondSsrc = 33;
 
   auto pc = CreatePeerConnection();
   auto stats = CreateStatsCollector(pc.get());
 
+  // The senders are in different m= sections, so each of them gets a
+  // transceiver and a channel of its own.
   auto local_track = CreateFakeAudioTrack(kLocalTrackId, false);
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-  pc->AddSender(CreateMockSender(local_track, kFirstSsrc));
+  pc->AddRtpTransceiver(MediaType::AUDIO,
+                        CreateMockSender(local_track, kFirstSsrc));
   stats->AddLocalAudioTrack(local_track.get(), kFirstSsrc);
-  pc->AddSender(CreateMockSender(local_track, kSecondSsrc));
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
+  pc->AddRtpTransceiver(MediaType::AUDIO,
+                        CreateMockSender(local_track, kSecondSsrc));
   stats->AddLocalAudioTrack(local_track.get(), kSecondSsrc);
 
   VoiceSenderInfo first_sender_info;
   InitVoiceSenderInfo(&first_sender_info, kFirstSsrc);
   UpdateVoiceSenderInfoFromAudioTrack(local_track.get(), &first_sender_info,
                                       false);
+  VoiceMediaInfo first_voice_info;
+  first_voice_info.senders.push_back(first_sender_info);
+  pc->AddVoiceChannel("voice1", "transport", first_voice_info);
 
   VoiceSenderInfo second_sender_info;
   InitVoiceSenderInfo(&second_sender_info, kSecondSsrc);
   UpdateVoiceSenderInfoFromAudioTrack(local_track.get(), &second_sender_info,
                                       false);
-
-  VoiceMediaInfo voice_info;
-  voice_info.senders.push_back(first_sender_info);
-  voice_info.senders.push_back(second_sender_info);
-
-  RTC_ALLOW_PLAN_B_DEPRECATION_BEGIN();
-  auto voice_media_channels = pc->AddVoiceChannel("voice", "transport");
-  RTC_ALLOW_PLAN_B_DEPRECATION_END();
-  voice_media_channels.first->SetStats(voice_info);
-  voice_media_channels.second->SetStats(voice_info);
+  VoiceMediaInfo second_voice_info;
+  second_voice_info.senders.push_back(second_sender_info);
+  pc->AddVoiceChannel("voice2", "transport", second_voice_info);
 
   stats->UpdateStats(PeerConnectionInterface::kStatsOutputLevelStandard);
 
@@ -1317,7 +1212,5 @@ TEST_P(StatsCollectorTrackTest, TwoLocalSendersWithSameTrack) {
                                reports, StatsReport::kStatsReportTypeTrack,
                                StatsReport::kStatsValueNameTrackId, 1));
 }
-
-INSTANTIATE_TEST_SUITE_P(HasStream, StatsCollectorTrackTest, ::testing::Bool());
 
 }  // namespace webrtc

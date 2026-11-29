@@ -15,6 +15,13 @@
 #  include <windns.h>
 #endif  // DNSQUERY_AVAILABLE
 
+#ifndef XP_WIN
+#  include <netinet/in.h>
+#  include <sys/socket.h>
+#endif
+
+#include <string.h>
+
 #include <algorithm>
 
 #include "mozilla/ClearOnShutdown.h"
@@ -35,6 +42,11 @@ namespace mozilla::net {
 static StaticMutex gOverrideServiceMutex;
 static StaticRefPtr<NativeDNSResolverOverride> gOverrideService;
 static Atomic<bool, Relaxed> gOverrideServiceUsed{false};
+static Atomic<uint32_t> gNetworkGeneration{0};
+
+void DNSNetworkChanged() { gNetworkGeneration++; }
+
+uint32_t DNSNetworkGeneration() { return gNetworkGeneration; }
 
 LazyLogModule gGetAddrInfoLog("GetAddrInfo");
 #define LOG(msg, ...) \
@@ -445,8 +457,9 @@ nsresult GetAddrInfo(const nsACString& aHost, uint16_t aAddressFamily,
 }
 
 bool FindHTTPSRecordOverride(const nsACString& aHost,
+                             const Maybe<nsCString>& aOriginHost,
                              TypeRecordResultType& aResult,
-                             HTTPSAliasTarget& aAlias) {
+                             HTTPSAliasTarget& aAlias, uint16_t aType) {
   LOG("FindHTTPSRecordOverride aHost=%s", PromiseFlatCString(aHost).get());
   if (!gOverrideServiceUsed) {
     return false;
@@ -468,6 +481,7 @@ bool FindHTTPSRecordOverride(const nsACString& aHost,
   // always return true and never fall through to a real lookup, even if the
   // override yields no usable record (aResult/aAlias carry the outcome).
   DNSPacket packet;
+  packet.SetOriginHost(aOriginHost);
   nsAutoCString host(aHost);
 
   LOG("resolving %s\n", host.get());
@@ -485,7 +499,7 @@ bool FindHTTPSRecordOverride(const nsACString& aHost,
   }
 
   uint32_t ttl = 0;
-  rv = ParseHTTPSRecord(host, packet, aResult, ttl, aAlias);
+  rv = ParseHTTPSRecord(host, packet, aResult, ttl, aAlias, aType);
   if (NS_FAILED(rv)) {
     // ParseHTTPSRecord may leave partial data (e.g. a valid record parsed
     // before a malformed one) or a stale alias behind. Don't let the caller
@@ -499,7 +513,7 @@ bool FindHTTPSRecordOverride(const nsACString& aHost,
 
 nsresult ParseHTTPSRecord(nsCString& aHost, DNSPacket& aDNSPacket,
                           TypeRecordResultType& aResult, uint32_t& aTTL,
-                          HTTPSAliasTarget& aAlias) {
+                          HTTPSAliasTarget& aAlias, uint16_t aType) {
   nsAutoCString cname;
   nsresult rv;
 
@@ -510,8 +524,8 @@ nsresult ParseHTTPSRecord(nsCString& aHost, DNSPacket& aDNSPacket,
     loopCount--;
     DOHresp resp;
     nsClassHashtable<nsCStringHashKey, DOHresp> additionalRecords;
-    rv = aDNSPacket.Decode(aHost, TRRTYPE_HTTPSSVC, cname, true, resp, aResult,
-                           additionalRecords, aTTL);
+    rv = aDNSPacket.Decode(aHost, static_cast<TrrType>(aType), cname, true,
+                           resp, aResult, additionalRecords, aTTL);
     if (NS_FAILED(rv)) {
       // If we were following a target whose records are not present in this
       // response, surface it so the caller can re-query it.
@@ -554,7 +568,9 @@ nsresult ParseHTTPSRecord(nsCString& aHost, DNSPacket& aDNSPacket,
 
 nsresult ResolveHTTPSRecord(const nsACString& aHost,
                             nsIDNSService::DNSFlags aFlags,
-                            TypeRecordResultType& aResult, uint32_t& aTTL) {
+                            TypeRecordResultType& aResult, uint32_t& aTTL,
+                            const Maybe<nsCString>& aOriginHost, uint16_t aType,
+                            nsTArray<NetAddr>* aResolverAddrs) {
   nsAutoCString host(aHost);
   // The last AliasMode (SvcPriority 0) TargetName we followed, if any.
   nsAutoCString aliasTarget;
@@ -566,12 +582,21 @@ nsresult ResolveHTTPSRecord(const nsACString& aHost,
   for (uint32_t i = 0; i < kMaxHTTPSAliasChain; i++) {
     aResult = AsVariant(Nothing());
     HTTPSAliasTarget alias;
+    // Once an alias was followed, "." refers to the alias target instead.
+    Maybe<nsCString> originHost =
+        aliasTarget.IsEmpty() ? aOriginHost : Nothing();
     nsresult rv;
-    if (gOverrideServiceUsed && FindHTTPSRecordOverride(host, aResult, alias)) {
+    if (gOverrideServiceUsed &&
+        FindHTTPSRecordOverride(host, originHost, aResult, alias, aType)) {
       // The host has an override entry; treat it as authoritative.
       rv = NS_OK;
     } else {
-      rv = ResolveHTTPSRecordImpl(host, aFlags, aResult, aTTL, alias);
+      // Every hop is resolved by the same system resolvers, so capture them
+      // only once.
+      rv = ResolveHTTPSRecordImpl(
+          host, originHost, aFlags, aResult, aTTL, alias, aType,
+          aResolverAddrs && aResolverAddrs->IsEmpty() ? aResolverAddrs
+                                                      : nullptr);
     }
 
     if (NS_FAILED(rv) && rv != NS_ERROR_UNKNOWN_HOST) {
@@ -622,6 +647,33 @@ nsresult ResolveHTTPSRecord(const nsACString& aHost,
 
   LOG("ResolveHTTPSRecord alias chain too long");
   return NS_ERROR_UNKNOWN_HOST;
+}
+
+bool SockaddrToNetAddr(const struct sockaddr* aSockAddr, NetAddr& aOut) {
+  if (!aSockAddr) {
+    return false;
+  }
+  if (aSockAddr->sa_family == AF_INET) {
+    const auto* sin = reinterpret_cast<const struct sockaddr_in*>(aSockAddr);
+    aOut = NetAddr();
+    aOut.inet.family = AF_INET;
+    aOut.inet.ip = sin->sin_addr.s_addr;
+    return true;
+  }
+  if (aSockAddr->sa_family == AF_INET6) {
+    const auto* sin6 = reinterpret_cast<const struct sockaddr_in6*>(aSockAddr);
+    aOut = NetAddr();
+    aOut.inet6.family = AF_INET6;
+    memcpy(&aOut.inet6.ip, &sin6->sin6_addr, sizeof(aOut.inet6.ip));
+    return true;
+  }
+  return false;
+}
+
+void AppendResolverAddr(nsTArray<NetAddr>& aOut, const NetAddr& aAddr) {
+  if (!aOut.Contains(aAddr)) {
+    aOut.AppendElement(aAddr);
+  }
 }
 
 nsresult CreateAndResolveMockHTTPSRecord(const nsACString& aHost,
@@ -761,9 +813,11 @@ NS_IMETHODIMP NativeDNSResolverOverride::ClearOverrides() {
 // we link a dummy implementation here.
 // Otherwise this is implemented in PlatformDNSWin/Linux/etc
 nsresult ResolveHTTPSRecordImpl(const nsACString& aHost,
+                                const Maybe<nsCString>& aOriginHost,
                                 nsIDNSService::DNSFlags aFlags,
                                 TypeRecordResultType& aResult, uint32_t& aTTL,
-                                HTTPSAliasTarget& aAlias) {
+                                HTTPSAliasTarget& aAlias, uint16_t aType,
+                                nsTArray<NetAddr>* aResolverAddrs) {
   return NS_ERROR_NOT_IMPLEMENTED;
 }
 

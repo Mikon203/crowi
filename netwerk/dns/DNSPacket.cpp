@@ -172,6 +172,11 @@ nsresult DNSPacket::ParseSvcParam(unsigned int svcbIndex, uint16_t key,
       }
       break;
     }
+    case SvcParamKeyDohPath: {
+      field.mValue = AsVariant(SvcParamDohPath{
+          .mValue = nsCString((const char*)(&aBuffer[svcbIndex]), length)});
+      break;
+    }
     case SvcParamKeyODoHConfig: {
       field.mValue = AsVariant(SvcParamODoHConfig{
           .mValue = nsCString((const char*)(&aBuffer[svcbIndex]), length)});
@@ -215,6 +220,16 @@ nsresult DNSPacket::PassQName(unsigned int& index,
     index += 1 + length;
   } while (length);
   return NS_OK;
+}
+
+// static
+bool DNSPacket::IsSameName(const nsACString& aName, const nsACString& aOther) {
+  auto withoutRootDot = [](const nsACString& aStr) {
+    return StringEndsWith(aStr, "."_ns) ? Substring(aStr, 0, aStr.Length() - 1)
+                                        : Substring(aStr, 0);
+  };
+  return withoutRootDot(aName).Equals(withoutRootDot(aOther),
+                                      nsCaseInsensitiveCStringComparator);
 }
 
 // GetQname: retrieves the qname (stores in 'aQname') and stores the index
@@ -594,6 +609,9 @@ nsresult DNSPacket::ParseHTTPS(uint16_t aRDLen, struct SVCB& aParsed,
     if (value.mValue.is<SvcParamODoHConfig>()) {
       aParsed.mODoHConfig = value.mValue.as<SvcParamODoHConfig>().mValue;
     }
+    if (value.mValue.is<SvcParamDohPath>()) {
+      aParsed.mDohPath = value.mValue.as<SvcParamDohPath>().mValue;
+    }
     aParsed.mSvcFieldValue.AppendElement(value);
   }
 
@@ -755,10 +773,7 @@ nsresult DNSPacket::DecodeInternal(
 
     // We check if the qname is a case-insensitive match for the host or the
     // FQDN version of the host
-    bool responseMatchesQuestion =
-        (qname.Length() == aHost.Length() ||
-         (aHost.Length() == qname.Length() + 1 && aHost.Last() == '.')) &&
-        StringBeginsWith(aHost, qname, nsCaseInsensitiveCStringComparator);
+    bool responseMatchesQuestion = IsSameName(qname, aHost);
 
     if (responseMatchesQuestion) {
       // RDATA
@@ -851,10 +866,11 @@ nsresult DNSPacket::DecodeInternal(
 
           break;
         }
+        case TRRTYPE_SVCB:
         case TRRTYPE_HTTPSSVC: {
           struct SVCB parsed;
 
-          if (aType != TRRTYPE_HTTPSSVC) {
+          if (TYPE != aType) {
             // Ignore the entry that we just parsed if we didn't ask for it.
             break;
           }
@@ -869,7 +885,7 @@ nsresult DNSPacket::DecodeInternal(
               parsed.mSvcFieldPriority == 0) {
             // For AliasMode SVCB RRs, a TargetName of "." indicates that the
             // service is not available or does not exist.
-            continue;
+            break;
           }
 
           // Check for AliasForm

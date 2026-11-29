@@ -5,6 +5,7 @@
 package org.mozilla.fenix.snackbar
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.navigation.NavController
 import com.google.android.material.snackbar.BaseTransientBottomBar.LENGTH_INDEFINITE
@@ -43,6 +44,8 @@ import org.mozilla.fenix.ext.navigateWithBreadcrumb
 import org.mozilla.fenix.ext.tabClosedUndoMessage
 import org.mozilla.fenix.ipprotection.ui.IPProtectionSnackbarBinding
 import org.mozilla.fenix.settings.downloads.DownloadLocationManager
+import org.mozilla.fenix.tabstray.redux.state.Page
+import org.mozilla.fenix.tabstray.ui.AccessPoint
 import org.mozilla.fenix.utils.getSnackbarTimeout
 
 /**
@@ -363,6 +366,28 @@ class SnackbarBinding(
                         appStore.dispatch(SnackbarAction.SnackbarShown)
                     }
 
+                    is SnackbarState.TabAddedToGroup -> {
+                        snackbarDelegate.show(
+                            text = context.getString(R.string.snackbar_tab_added_to_group, state.groupTitle),
+                            duration = context.components.settings.getSnackbarTimeout(hasAction = true).value.toInt(),
+                            action = context.getString(R.string.snackbar_action_view),
+                        ) {
+                            navigateToTabsTrayWithGroup(state.groupId)
+                        }
+                        appStore.dispatch(SnackbarAction.SnackbarShown)
+                    }
+
+                    is SnackbarState.TabMovedToGroup -> {
+                        snackbarDelegate.show(
+                            text = context.getString(R.string.snackbar_tab_moved_to_group, state.groupTitle),
+                            duration = context.components.settings.getSnackbarTimeout(hasAction = true).value.toInt(),
+                            action = context.getString(R.string.snackbar_action_view),
+                        ) {
+                            navigateToTabsTrayWithGroup(state.groupId)
+                        }
+                        appStore.dispatch(SnackbarAction.SnackbarShown)
+                    }
+
                     is SnackbarState.URLCopiedToClipboard -> {
                         snackbarDelegate.show(
                             text = context.getString(R.string.browser_toolbar_url_copied_to_clipboard_snackbar)
@@ -372,11 +397,23 @@ class SnackbarBinding(
 
                     is SnackbarState.None -> Unit
 
-                    is SnackbarState.IPProtectionShowActionSettingsSnackbar -> showActionSettingsSnackbar(state.title)
+                    is SnackbarState.IPProtectionShowActionSettingsSnackbar ->
+                        showActionSettingsSnackbar(state.titleResId, state.arguments)
 
                     is SnackbarState.IPProtectionShowSnackbar -> showIPProtectionSnackBar(state.title)
                 }
             }
+    }
+
+    private fun navigateToTabsTrayWithGroup(groupId: String) {
+        navController.navigate(
+            BrowserFragmentDirections.actionGlobalTabManagementFragment(
+                enterMultiselect = false,
+                accessPoint = AccessPoint.None, // Not setting this for now, since this will be removed for strip
+                page = Page.NormalTabs,
+                groupId = groupId,
+            )
+        )
     }
 
     private fun showBookmarkAddedSnackbarFor(state: SnackbarState.BookmarkAdded) {
@@ -435,10 +472,11 @@ class SnackbarBinding(
      * The state could be consumed by [IPProtectionSnackbarBinding] as well (e.g. three dot menu or trust panel opened),
      * in which case, to avoid showing snackbar twice, we only show it here if the view is active.
      */
-    private fun showActionSettingsSnackbar(title: String) {
+    @Suppress("SpreadOperator") // getString(... *arguments..)
+    private fun showActionSettingsSnackbar(@StringRes titleResId: Int, arguments: List<Any>) {
         if (viewHasFocus()) {
             snackbarDelegate.show(
-                text = title,
+                text = context.getString(titleResId, *arguments.toTypedArray()),
                 duration = context.components.settings.getSnackbarTimeout(hasAction = true).value.toInt(),
                 action = context.getString(R.string.ip_protection_open_settings_snackbar_action),
             ) {

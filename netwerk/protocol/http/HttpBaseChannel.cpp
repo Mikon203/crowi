@@ -329,6 +329,30 @@ static bool isSecureOrTrustworthyURL(nsIURI* aURI) {
           nsMixedContentBlocker::IsPotentiallyTrustworthyLoopbackURL(aURI));
 }
 
+// The default value of the RFC 9218 incremental flag for a resource of the
+// given type. We follow Chrome's model, where only types that are unusable
+// until fully received are non-incremental.
+static bool DefaultIncremental(ExtContentPolicyType aType) {
+  if (!StaticPrefs::network_http_priority_incremental_by_default()) {
+    return false;
+  }
+  switch (aType) {
+    case ExtContentPolicyType::TYPE_STYLESHEET:
+    case ExtContentPolicyType::TYPE_SCRIPT:
+    case ExtContentPolicyType::TYPE_JSON:
+    case ExtContentPolicyType::TYPE_TEXT:
+    case ExtContentPolicyType::TYPE_FONT:
+    case ExtContentPolicyType::TYPE_UA_FONT:
+    case ExtContentPolicyType::TYPE_XSLT:
+    case ExtContentPolicyType::TYPE_DTD:
+    case ExtContentPolicyType::TYPE_WEB_MANIFEST:
+    case ExtContentPolicyType::TYPE_WEB_IDENTITY:
+      return false;
+    default:
+      return true;
+  }
+}
+
 nsresult HttpBaseChannel::Init(nsIURI* aURI, uint32_t aCaps,
                                nsProxyInfo* aProxyInfo,
                                uint32_t aProxyResolveFlags, nsIURI* aProxyURI,
@@ -394,6 +418,8 @@ nsresult HttpBaseChannel::Init(nsIURI* aURI, uint32_t aCaps,
         break;
     }
   }
+
+  mClassOfService.SetIncremental(DefaultIncremental(contentPolicyType));
 
   RefPtr<mozilla::dom::BrowsingContext> browsingContext;
   mLoadInfo->GetBrowsingContext(getter_AddRefs(browsingContext));
@@ -990,6 +1016,19 @@ static nsresult NormalizeUploadStream(nsIInputStream* aUploadStream,
   *aReplacementStream = nullptr;
   *aReadyPromise = nullptr;
 
+  // If the stream is cloneable, seekable and non-async, we can allow it.  It
+  // must be cloneable, as nsHttpTransaction reads a clone of it rather than the
+  // channel's own stream, and seekable, so that the channel can rewind it for a
+  // 307/308 redirect or an auth retry.  Async input streams can cause issues,
+  // as various consumers of input streams expect the payload to be synchronous
+  // and `Available()` to be the length of the stream, which is not true for
+  // asynchronous streams.
+  nsCOMPtr<nsIAsyncInputStream> async = do_QueryInterface(aUploadStream);
+  nsCOMPtr<nsISeekableStream> seekable = do_QueryInterface(aUploadStream);
+  if (NS_InputStreamIsCloneable(aUploadStream) && seekable && !async) {
+    return NS_OK;
+  }
+
   // Unwrap RemoteLazyInputStream and normalize the contents as we're in the
   // parent process.
   if (nsCOMPtr<mozIRemoteLazyInputStream> lazyStream =
@@ -1050,12 +1089,16 @@ static nsresult NormalizeUploadStream(nsIInputStream* aUploadStream,
       nsresult rv = NormalizeUploadStream(data, getter_AddRefs(replacement),
                                           aReadyPromise);
       NS_ENSURE_SUCCESS(rv, rv);
-      if (replacement) {
-        // This buffer size should be kept in sync with HTMLFormSubmission.
-        rv = NS_NewBufferedInputStream(aReplacementStream, replacement.forget(),
-                                       8192);
-        NS_ENSURE_SUCCESS(rv, rv);
+      // The wrapped stream is usable as-is, so this one only refuses to clone
+      // because it has been read from, and rebuilding it would lose the data
+      // it has buffered.
+      if (!replacement) {
+        return NS_ERROR_INVALID_ARG;
       }
+      // This buffer size should be kept in sync with HTMLFormSubmission.
+      rv = NS_NewBufferedInputStream(aReplacementStream, replacement.forget(),
+                                     8192);
+      NS_ENSURE_SUCCESS(rv, rv);
       return NS_OK;
     }
   }
@@ -1089,20 +1132,24 @@ static nsresult NormalizeUploadStream(nsIInputStream* aUploadStream,
       }
     }
 
-    // If any of the inner streams needed to be replaced, replace the entire
-    // nsIMultiplexInputStream.
-    if (replace) {
-      nsresult rv;
-      nsCOMPtr<nsIMultiplexInputStream> replacement =
-          do_CreateInstance("@mozilla.org/io/multiplex-input-stream;1", &rv);
-      NS_ENSURE_SUCCESS(rv, rv);
-      for (auto& stream : streams) {
-        rv = replacement->AppendStream(stream);
-        NS_ENSURE_SUCCESS(rv, rv);
-      }
-
-      MOZ_ALWAYS_SUCCEEDS(CallQueryInterface(replacement, aReplacementStream));
+    // Every inner stream is usable as-is, so the multiplex stream only refuses
+    // to clone because it has been read from.
+    if (!replace) {
+      return NS_ERROR_INVALID_ARG;
     }
+
+    // An inner stream needed to be replaced, so replace the entire
+    // nsIMultiplexInputStream.
+    nsresult rv;
+    nsCOMPtr<nsIMultiplexInputStream> replacement =
+        do_CreateInstance("@mozilla.org/io/multiplex-input-stream;1", &rv);
+    NS_ENSURE_SUCCESS(rv, rv);
+    for (auto& stream : streams) {
+      rv = replacement->AppendStream(stream);
+      NS_ENSURE_SUCCESS(rv, rv);
+    }
+
+    MOZ_ALWAYS_SUCCEEDS(CallQueryInterface(replacement, aReplacementStream));
 
     // Wait for all inner promises to settle before resolving the final promise.
     if (!promises.IsEmpty()) {
@@ -1124,16 +1171,6 @@ static nsresult NormalizeUploadStream(nsIInputStream* aUploadStream,
                      });
       ready.forget(aReadyPromise);
     }
-    return NS_OK;
-  }
-
-  // If the stream is cloneable, seekable and non-async, we can allow it.  Async
-  // input streams can cause issues, as various consumers of input streams
-  // expect the payload to be synchronous and `Available()` to be the length of
-  // the stream, which is not true for asynchronous streams.
-  nsCOMPtr<nsIAsyncInputStream> async = do_QueryInterface(aUploadStream);
-  nsCOMPtr<nsISeekableStream> seekable = do_QueryInterface(aUploadStream);
-  if (NS_InputStreamIsCloneable(aUploadStream) && seekable && !async) {
     return NS_OK;
   }
 
@@ -1288,6 +1325,15 @@ nsresult HttpBaseChannel::InternalSetUploadStream(
   // StorageStream) because it's consumed incrementally. Skip normalization
   // entirely and use the pipe as-is.
   if (LoadUploadStreamIsStreaming()) {
+    // A seekable streaming body, such as a Blob's stream, can be rewound here
+    // for a redirect or auth retry, so nsHttpTransaction must be able to read
+    // a clone of it.
+    nsCOMPtr<nsISeekableStream> seekable = do_QueryInterface(aUploadStream);
+    if (XRE_IsParentProcess() && seekable &&
+        !NS_InputStreamIsCloneable(aUploadStream)) {
+      return NS_ERROR_INVALID_ARG;
+    }
+
     mUploadStream = aUploadStream;
     // mReqContentLength stays 0: the length genuinely is not known yet.
     // nsHttpTransaction::Init consults RequestBodyIsStreaming() so that it
@@ -2876,16 +2922,17 @@ nsresult HttpBaseChannel::ComputeCrossOriginOpenerPolicyMismatch() {
     return NS_ERROR_DOM_COOP_FAILED;
   }
 
-  // In xpcshell-tests we don't always have a current window global
+  // In xpcshell-tests and in some error edge-cases we may not
+  // always have a current window global. In that case, we're
+  // conservative about the current principal.
   RefPtr<mozilla::dom::WindowGlobalParent> currentWindowGlobal =
       ctx->Canonical()->GetCurrentWindowGlobal();
-  if (!currentWindowGlobal) {
-    return NS_OK;
-  }
 
-  // We use the top window principal as the documentOrigin
+  // We use the top window principal as the documentOrigin, if available.
   nsCOMPtr<nsIPrincipal> documentOrigin =
-      currentWindowGlobal->DocumentPrincipal();
+      currentWindowGlobal
+          ? nsCOMPtr<nsIPrincipal>(currentWindowGlobal->DocumentPrincipal())
+          : NullPrincipal::Create(ctx->OriginAttributesRef());
 
   bool compareResult = CompareCrossOriginOpenerPolicies(
       documentPolicy, documentOrigin, resultPolicy, resultOrigin);
@@ -2928,7 +2975,7 @@ nsresult HttpBaseChannel::ComputeCrossOriginOpenerPolicyMismatch() {
     return NS_OK;
   }
 
-  if (!currentWindowGlobal->IsInitialDocument()) {
+  if (!currentWindowGlobal || !currentWindowGlobal->IsInitialDocument()) {
     StoreHasCrossOriginOpenerPolicyMismatch(true);
     return NS_OK;
   }
@@ -3404,7 +3451,8 @@ bool HttpBaseChannel::ShouldFilterOpaqueResponse(
   }
 
   auto contentPolicy = mLoadInfo->InternalContentPolicyType();
-  if (contentPolicy == nsIContentPolicy::TYPE_PING) {
+  if (contentPolicy == nsIContentPolicy::TYPE_PING ||
+      contentPolicy == nsIContentPolicy::TYPE_BEACON) {
     return true;
   }
 
@@ -3587,7 +3635,7 @@ HttpBaseChannel::PerformOpaqueResponseSafelistCheckBeforeSniff() {
     return OpaqueResponse::Allow;
   }
 
-  // Filter opaque ping responses in the parent regardless of prefs, and opaque
+  // Filter opaque ping and beacon responses regardless of prefs, and opaque
   // fetch responses when 'browser.opaqueResponseBlocking.filterFetchResponse'
   // is `OpaqueResponseFilterFetch::All`, so their bodies don't reach content
   // processes. See
@@ -5488,7 +5536,7 @@ nsresult HttpBaseChannel::SetupReplacementChannel(nsIURI* newURI,
   nsCOMPtr<nsIWritablePropertyBag> bag(do_QueryInterface(newChannel));
   if (bag) {
     for (const auto& entry : mPropertyHash) {
-      bag->SetProperty(entry.GetKey(), entry.GetWeak());
+      bag->SetProperty(entry.GetKey(), entry.GetRawPtr());
     }
   }
 
@@ -6873,12 +6921,15 @@ void HttpBaseChannel::SetConnectionInfo(nsHttpConnectionInfo* aCI) {
 
 NS_IMETHODIMP
 HttpBaseChannel::GetIsProxyUsed(bool* aIsProxyUsed) {
-  if (mProxyInfo) {
-    if (!static_cast<nsProxyInfo*>(mProxyInfo.get())->IsDirect()) {
-      StoreIsProxyUsed(true);
-    }
-  }
-  *aIsProxyUsed = LoadIsProxyUsed();
+  nsIHttpChannelInternal::ProxyType type;
+  (void)GetProxyType(&type);
+  *aIsProxyUsed = type != nsIHttpChannelInternal::PROXY_TYPE_DIRECT;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+HttpBaseChannel::GetProxyType(nsIHttpChannelInternal::ProxyType* aProxyType) {
+  *aProxyType = mProxyType.valueOr(nsIHttpChannelInternal::PROXY_TYPE_DIRECT);
   return NS_OK;
 }
 

@@ -347,11 +347,6 @@
 #  include "mozilla/fuzzing/IPCFuzzController.h"
 #endif
 
-#ifdef ENABLE_WEBDRIVER
-#  include "nsIMarionette.h"
-#  include "nsIRemoteAgent.h"
-#endif
-
 #include "mozilla/RemoteDecodeUtils.h"
 #include "nsIToolkitProfile.h"
 #include "nsIToolkitProfileService.h"
@@ -1472,8 +1467,7 @@ void ContentParent::BroadcastShmBlockAdded(uint32_t aGeneration,
                                            uint32_t aIndex) {
   auto* pfl = gfxPlatformFontList::PlatformFontList();
   for (auto* cp : AllProcesses(eLive)) {
-    ReadOnlySharedMemoryHandle handle =
-        pfl->ShareShmBlockToProcess(aIndex, cp->Pid());
+    ReadOnlySharedMemoryHandle handle = pfl->ShareShmBlockToProcess(aIndex);
     if (!handle.IsValid()) {
       // If something went wrong here, we just skip it; the child will need to
       // request the block as needed, at some performance cost.
@@ -2809,7 +2803,7 @@ bool ContentParent::InitInternal(ProcessPriority aInitialPriority) {
   // to the child.
   nsTArray<ReadOnlySharedMemoryHandle> sharedFontListBlocks;
   gfxPlatformFontList::PlatformFontList()->ShareFontListToProcess(
-      &sharedFontListBlocks, OtherPid());
+      &sharedFontListBlocks);
 
   // Content processes have no permission to access profile directory, so we
   // send the file URL instead.
@@ -2943,6 +2937,20 @@ bool ContentParent::InitInternal(ProcessPriority aInitialPriority) {
   }
 
   ScriptPreloader::InitContentChild(*this);
+
+  // Send down { Parent, Window }ActorOptions at startup to content process.
+  // This needs to happen before loading the delayed process scripts, so that
+  // these scripts can use the actors.
+  RefPtr<JSActorService> actorSvc = JSActorService::GetSingleton();
+  if (actorSvc) {
+    nsTArray<JSProcessActorInfo> contentInfos;
+    actorSvc->GetJSProcessActorInfos(contentInfos);
+
+    nsTArray<JSWindowActorInfo> windowInfos;
+    actorSvc->GetJSWindowActorInfos(windowInfos);
+
+    (void)SendInitJSActorInfos(contentInfos, windowInfos);
+  }
 
   // Initialize the message manager (and load delayed scripts) now that we
   // have established communications with the child.
@@ -3096,18 +3104,6 @@ bool ContentParent::InitInternal(ProcessPriority aInitialPriority) {
     if (!registrations.IsEmpty()) {
       (void)SendInitBlobURLs(registrations);
     }
-  }
-
-  // Send down { Parent, Window }ActorOptions at startup to content process.
-  RefPtr<JSActorService> actorSvc = JSActorService::GetSingleton();
-  if (actorSvc) {
-    nsTArray<JSProcessActorInfo> contentInfos;
-    actorSvc->GetJSProcessActorInfos(contentInfos);
-
-    nsTArray<JSWindowActorInfo> windowInfos;
-    actorSvc->GetJSWindowActorInfos(windowInfos);
-
-    (void)SendInitJSActorInfos(contentInfos, windowInfos);
   }
 
   // Begin subscribing to any BrowsingContextGroups which were hosted by this
@@ -4433,9 +4429,9 @@ void ContentParent::HandleOrphanedMinidump(nsString* aDumpId) {
     CrashReporterHost::RecordCrash(GeckoProcessType_Content,
                                    nsICrashService::CRASH_TYPE_CRASH, *aDumpId);
   } else {
-    NS_WARNING(nsPrintfCString("content process childID = %d pid = %" PRIPID
-                               " crashed without leaving a minidump behind",
-                               OtherChildID(), OtherPid())
+    NS_WARNING(nsPrintfCString("content process childID = %d crashed without "
+                               "leaving a minidump behind",
+                               OtherChildID())
                    .get());
   }
 }
@@ -5722,7 +5718,7 @@ mozilla::ipc::IPCResult ContentParent::RecvGetFontListShmBlock(
     ReadOnlySharedMemoryHandle* aOut) {
   auto* fontList = gfxPlatformFontList::PlatformFontList();
   MOZ_RELEASE_ASSERT(fontList, "gfxPlatformFontList not initialized?");
-  fontList->ShareFontListShmBlockToProcess(aGeneration, aIndex, Pid(), aOut);
+  fontList->ShareFontListShmBlockToProcess(aGeneration, aIndex, aOut);
   return IPC_OK();
 }
 
@@ -6250,30 +6246,6 @@ mozilla::ipc::IPCResult ContentParent::RecvRecordDiscardedData(
   return IPC_OK();
 }
 
-static bool WebDriverSessionRunning() {
-#ifdef ENABLE_WEBDRIVER
-  nsCOMPtr<nsIMarionette> marionette = do_GetService(NS_MARIONETTE_CONTRACTID);
-  if (marionette) {
-    bool isBrowserAutomationRunning = false;
-    marionette->GetIsBrowserAutomationRunning(&isBrowserAutomationRunning);
-    if (isBrowserAutomationRunning) {
-      return true;
-    }
-  }
-
-  nsCOMPtr<nsIRemoteAgent> agent = do_GetService(NS_REMOTEAGENT_CONTRACTID);
-  if (agent) {
-    bool isBrowserAutomationRunning = false;
-    agent->GetIsBrowserAutomationRunning(&isBrowserAutomationRunning);
-    if (isBrowserAutomationRunning) {
-      return true;
-    }
-  }
-#endif
-
-  return false;
-}
-
 #ifdef MOZ_GECKOVIEW_HISTORY
 // Local midnight (start of the current day in local time) as milliseconds since
 // the Unix epoch.
@@ -6385,9 +6357,6 @@ mozilla::ipc::IPCResult ContentParent::RecvRecordPageLoadEvent(
         aPageloadEventData,
     const TimeStamp& aNavigationStartTime,
     const MaybeDiscarded<BrowsingContext>& aBrowsingContext) {
-  // Check whether a webdriver is running.
-  aPageloadEventData.set_usingWebdriver(WebDriverSessionRunning());
-
 #ifndef MOZ_GECKOVIEW_HISTORY
   aPageloadEventData.set_isActiveClient(
       mozilla::performance::pageload_event::IsActiveClient());
@@ -6396,22 +6365,6 @@ mozilla::ipc::IPCResult ContentParent::RecvRecordPageLoadEvent(
 #if defined(ANDROID)
   // Get network link type iff android.
   aPageloadEventData.set_networkType(UpdateNetworkLinkType());
-#endif
-
-#if defined(XP_WIN)
-  // The "hasSSD" property is only set on Windows during the first
-  // call to nsISystemInfo.diskInfo - which is done before
-  // browser-startup-idle-tasks-finished
-  // Other platforms do not compute hasSSD, so there's no reason to
-  // query this on other platforms.
-  nsresult rv;
-  nsCOMPtr<nsIPropertyBag2> infoService =
-      mozilla::components::SystemInfo::Service();
-  bool hasSSD;
-  rv = infoService->GetPropertyAsBool(u"hasSSD"_ns, &hasSSD);
-  if (NS_SUCCEEDED(rv)) {
-    aPageloadEventData.set_hasSsd(hasSSD);
-  }
 #endif
 
 #ifdef ANDROID
@@ -6966,6 +6919,12 @@ mozilla::ipc::IPCResult ContentParent::RecvCreateBrowsingContext(
     opener = BrowsingContext::Get(aInit.GetOpenerId());
     if (!opener) {
       return IPC_FAIL(this, "Opener doesn't exist in parent process");
+    }
+    RefPtr<WindowGlobalParent> openerWindow =
+        WindowGlobalParent::GetByInnerWindowId(aInit.mOpenerInnerWindowId);
+    if (!openerWindow || openerWindow->GetContentParent() != this ||
+        openerWindow->GetBrowsingContext()->Id() != aInit.GetOpenerId()) {
+      return IPC_FAIL(this, "Invalid opener window for the creating process");
     }
   }
 
@@ -8008,7 +7967,7 @@ void ContentParent::StartRemoteWorkerService() {
   Endpoint<PRemoteWorkerDebuggerManagerChild> remoteDebuggerChildEp;
   mRemoteWorkerDebuggerManagerActor =
       RemoteWorkerDebuggerManagerParent::CreateForProcess(
-          &remoteDebuggerChildEp);
+          this, &remoteDebuggerChildEp);
   if (mRemoteWorkerServiceActor) {
     (void)SendInitRemoteWorkerService(std::move(childEp),
                                       std::move(remoteDebuggerChildEp));

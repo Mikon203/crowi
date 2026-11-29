@@ -146,12 +146,7 @@ static constexpr uint32_t kVideoDroppedRatio = 1;
 #  define DESKTOP_DEFAULT(name) RFPTarget::name,
 #endif
 
-#if defined(MOZ_WIDGET_ANDROID) && !defined(NIGHTLY_BUILD)
-constinit
-#else
-MOZ_RUNINIT
-#endif
-    const RFPTargetSet kDefaultFingerprintingProtectionsBase = {
+MOZ_RUNINIT const RFPTargetSet kDefaultFingerprintingProtectionsBase = {
 #include "RFPTargetsDefaultBaseline.inc"
 };
 
@@ -203,7 +198,6 @@ static const char* gCallbackPrefs[] = {
     RESIST_FINGERPRINTINGPROTECTION_OVERRIDE_BASE_PREF,
     RESIST_FINGERPRINTINGPROTECTION_OVERRIDE_PREF,
     GLEAN_DATA_SUBMISSION_PREF,
-    nullptr,
 };
 
 nsresult nsRFPService::Init() {
@@ -826,6 +820,16 @@ double nsRFPService::ReduceTimePrecisionImpl(double aTime, TimeScale aTimeScale,
        aContextMixin, midpoint, clampedAndJittered, DBL_DIG - 1, ret));
 
   return ret;
+}
+
+/* static */
+void nsRFPService::InitTimePrecisionReduction() {
+  MOZ_ASSERT(NS_IsMainThread());
+  // Seed the midpoint and the log module now, so that the real-time audio
+  // thread doesn't lazily initialize them in ReduceTimePrecision*.
+  long long midpoint;
+  (void)NS_WARN_IF(NS_FAILED(RandomMidpoint(0, 1, 0, &midpoint)));
+  (void)MOZ_LOG_TEST(gTimestamps, LogLevel::Verbose);
 }
 
 /* static */

@@ -16,7 +16,7 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.spyk
-import io.mockk.verify
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlinx.coroutines.runBlocking
 import mozilla.components.browser.state.state.BrowserState
@@ -25,10 +25,6 @@ import mozilla.components.browser.state.store.BrowserStore
 import mozilla.components.concept.ai.controls.AIFeatureBlock
 import mozilla.components.concept.ai.controls.AIFeatureRegistry
 import mozilla.components.concept.engine.Engine.HttpsOnlyMode
-import mozilla.components.concept.engine.webextension.DisabledFlags
-import mozilla.components.concept.engine.webextension.Metadata
-import mozilla.components.concept.engine.webextension.WebExtension
-import mozilla.components.feature.addons.migration.DefaultSupportedAddonsChecker
 import mozilla.components.support.base.android.PowerManagerInfoProvider
 import mozilla.components.support.test.robolectric.DefaultBrowserUtils
 import mozilla.components.support.test.robolectric.testContext
@@ -110,34 +106,6 @@ class FenixApplicationTest {
                 distributionSettings = testDistributionSettings,
                 metricController = FakeMetricController(),
             )
-    }
-
-    @Test
-    fun `GIVEN there are unsupported addons installed WHEN subscribing for new add-ons checks THEN register for checks`() {
-        val checker = mockk<DefaultSupportedAddonsChecker>(relaxed = true)
-        val unSupportedExtension: WebExtension = mockk()
-        val metadata: Metadata = mockk()
-
-        every { unSupportedExtension.getMetadata() } returns metadata
-        every { metadata.disabledFlags } returns DisabledFlags.select(DisabledFlags.APP_SUPPORT)
-
-        application.subscribeForNewAddonsIfNeeded(checker, listOf(unSupportedExtension))
-
-        verify { checker.registerForChecks() }
-    }
-
-    @Test
-    fun `GIVEN there are no unsupported addons installed WHEN subscribing for new add-ons checks THEN unregister for checks`() {
-        val checker = mockk<DefaultSupportedAddonsChecker>(relaxed = true)
-        val unSupportedExtension: WebExtension = mockk()
-        val metadata: Metadata = mockk()
-
-        every { unSupportedExtension.getMetadata() } returns metadata
-        every { metadata.disabledFlags } returns DisabledFlags.select(DisabledFlags.USER)
-
-        application.subscribeForNewAddonsIfNeeded(checker, listOf(unSupportedExtension))
-
-        verify { checker.unregisterForChecks() }
     }
 
     @Test
@@ -349,16 +317,44 @@ class FenixApplicationTest {
     fun `WHEN the search configuration is updated in remote settings THEN set a new search configuration being available`() {
         val browserStore = BrowserStore(BrowserState(search = SearchState(isNewSearchConfigurationAvailable = false)))
 
-        application.setupRefreshingSearchEngines(listOf("search-config-v2"), browserStore)
+        application.setupRefreshingSearchEngines(listOf("search-config-v2"), browserStore = browserStore)
 
         assertTrue(browserStore.state.search.isNewSearchConfigurationAvailable)
+    }
+
+    @Test
+    fun `GIVEN search config v3 is enabled WHEN the search engines are refreshed THEN set a new search configuration being available`() {
+        val settings: Settings =
+            mockk(relaxed = true) {
+                every { useSearchConfigV3 } returns true
+            }
+
+        val browserStore = BrowserStore(BrowserState(search = SearchState(isNewSearchConfigurationAvailable = false)))
+
+        application.setupRefreshingSearchEngines(listOf("search-config-v3"), settings, browserStore)
+
+        assertTrue(browserStore.state.search.isNewSearchConfigurationAvailable)
+    }
+
+    @Test
+    fun `GIVEN search config v3 is disabled WHEN the search engines are refreshed THEN do not set a new search configuration being available`() {
+        val settings: Settings =
+            mockk(relaxed = true) {
+                every { useSearchConfigV3 } returns false
+            }
+
+        val browserStore = BrowserStore(BrowserState(search = SearchState(isNewSearchConfigurationAvailable = false)))
+
+        application.setupRefreshingSearchEngines(listOf("search-config-v3"), settings, browserStore)
+
+        assertFalse(browserStore.state.search.isNewSearchConfigurationAvailable)
     }
 
     @Test
     fun `WHEN the search configuration overrides are updated in remote settings THEN set a new search configuration being available`() {
         val browserStore = BrowserStore(BrowserState(search = SearchState(isNewSearchConfigurationAvailable = false)))
 
-        application.setupRefreshingSearchEngines(listOf("search-config-overrides-v2"), browserStore)
+        application.setupRefreshingSearchEngines(listOf("search-config-overrides-v2"), browserStore = browserStore)
 
         assertTrue(browserStore.state.search.isNewSearchConfigurationAvailable)
     }
@@ -367,7 +363,7 @@ class FenixApplicationTest {
     fun `WHEN the search engine icons are updated in remote settings THEN set a new search configuration being available`() {
         val browserStore = BrowserStore(BrowserState(search = SearchState(isNewSearchConfigurationAvailable = false)))
 
-        application.setupRefreshingSearchEngines(listOf("search-config-icons"), browserStore)
+        application.setupRefreshingSearchEngines(listOf("search-config-icons"), browserStore = browserStore)
 
         assertTrue(browserStore.state.search.isNewSearchConfigurationAvailable)
     }

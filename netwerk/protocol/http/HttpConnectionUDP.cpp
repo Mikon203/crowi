@@ -1062,10 +1062,38 @@ nsresult HttpConnectionUDP::ForceSend() {
   return MaybeForceSendIO();
 }
 
+nsresult HttpConnectionUDP::ForceSendNow() {
+  LOG(("HttpConnectionUDP::ForceSendNow [this=%p]\n", this));
+  MOZ_ASSERT(OnSocketThread(), "not on socket thread");
+
+  if (mForceSendTimer) {
+    mForceSendTimer->Cancel();
+    mForceSendTimer = nullptr;
+    mForceSendPending = false;
+  }
+  if (mForceSendPending) {
+    return NS_OK;
+  }
+  mForceSendPending = true;
+  nsresult rv =
+      DispatchToCurrent(do_AddRef(new HttpConnectionUDPForceIO(this, false)));
+  if (NS_FAILED(rv)) {
+    mForceSendPending = false;
+  }
+  return rv;
+}
+
 HttpVersion HttpConnectionUDP::Version() { return HttpVersion::v3_0; }
 
 PRIntervalTime HttpConnectionUDP::LastWriteTime() {
   return mHttp3Session->LastWriteTime();
+}
+
+uint32_t HttpConnectionUDP::ReadTimeoutTick() {
+  MOZ_ASSERT(OnSocketThread(), "not on socket thread");
+  // Hold a reference, since the session may close this connection.
+  RefPtr<Http3Session> session = mHttp3Session;
+  return session ? session->ReadTimeoutTick() : UINT32_MAX;
 }
 
 //-----------------------------------------------------------------------------
@@ -1098,10 +1126,13 @@ void HttpConnectionUDP::CloseTransaction(nsAHttpTransaction* trans,
   }
 
   // The connection and security errors clear out alt-svc mappings
-  // in case any previously validated ones are now invalid
+  // in case any previously validated ones are now invalid.
+  // Not for a connection running inside a tunnel: its errors can come from
+  // the tunnel being torn down rather than from the origin, so they say
+  // nothing about whether the origin's alternatives are still valid.
   if (((reason == NS_ERROR_NET_RESET) ||
        (NS_ERROR_GET_MODULE(reason) == NS_ERROR_MODULE_SECURITY)) &&
-      mConnInfo && !(mTransactionCaps & NS_HTTP_ERROR_SOFTLY)) {
+      mConnInfo && !mIsInTunnel && !(mTransactionCaps & NS_HTTP_ERROR_SOFTLY)) {
     gHttpHandler->ClearHostMapping(mConnInfo);
   }
 

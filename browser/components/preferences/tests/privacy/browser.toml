@@ -27,6 +27,8 @@ tags = "os_integration"
 
 ["browser_privacy_dnsoverhttps.js"]
 
+["browser_privacy_dnsoverhttps_extension.js"]
+
 ["browser_privacy_dnsoverhttps_policy.js"]
 
 ["browser_privacy_gpc.js"]
@@ -34,6 +36,8 @@ tags = "os_integration"
 ["browser_privacy_history_search_l10n_ids.js"]
 
 ["browser_privacy_ipprotection.js"]
+
+["browser_privacy_ipprotection_promos.js"]
 
 ["browser_privacy_ipprotection_siterules.js"]
 
@@ -47,12 +51,15 @@ tags = "os_integration"
 
 ["browser_privacy_uploadEnabled.js"]
 
+["browser_privacy_windowLock.js"]
+run-if = [
+  "os == 'mac'",
+  "os == 'win'",
+]
+
 ["browser_privacypane_2.js"]
 
 ["browser_privacypane_3.js"]
-skip-if = [
-  "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && display == 'x11' && opt && a11y_checks",
-]
 
 ["browser_sanitizeOnShutdown_prefLocked.js"]
 

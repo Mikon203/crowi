@@ -95,6 +95,8 @@ static Atomic<uint32_t> sCurrentExportSurfaces(0);
 // Limit the memory used by in-flight export surfaces
 static Atomic<size_t> sCurrentExportSurfaceMemory(0);
 
+// The wrapper has its own recording reference. During replay, its alias
+// resolves to the same SourceSurface as the underlying recorded snapshot.
 class SourceSurfaceCanvasRecording final : public gfx::SourceSurface {
  public:
   MOZ_DECLARE_REFCOUNTED_VIRTUAL_TYPENAME(SourceSurfaceCanvasRecording, final)
@@ -368,7 +370,12 @@ class CanvasDataShmemHolder {
 CanvasChild::CanvasChild(dom::ThreadSafeWorkerRef* aWorkerRef)
     : mWorkerRef(aWorkerRef) {}
 
-CanvasChild::~CanvasChild() { MOZ_ASSERT(!mWorkerRef); }
+CanvasChild::~CanvasChild() {
+  MOZ_ASSERT(!mWorkerRef);
+  if (mDormantTimer) {
+    mDormantTimer->Cancel();
+  }
+}
 
 static void NotifyCanvasDeviceChanged() {
   nsCOMPtr<nsIObserverService> obs = services::GetObserverService();
@@ -453,6 +460,10 @@ void CanvasChild::ActorDestroy(ActorDestroyReason aWhy) {
 void CanvasChild::Destroy() {
   NS_ASSERT_OWNINGTHREAD(CanvasChild);
 
+  if (mDormantTimer) {
+    mDormantTimer->Cancel();
+  }
+
   if (CanSend()) {
     Send__delete__(this);
   }
@@ -482,10 +493,18 @@ void CanvasChild::EndTransaction() {
     // Schedule to drop free buffers if we have no non-empty transactions.
     if (!mDormant) {
       mDormant = true;
-      NS_DelayedDispatchToCurrentThread(
-          NewRunnableMethod("CanvasChild::DropFreeBuffersWhenDormant", this,
-                            &CanvasChild::DropFreeBuffersWhenDormant),
-          StaticPrefs::gfx_canvas_remote_drop_buffer_milliseconds());
+      if (!mDormantTimer) {
+        mDormantTimer = NS_NewTimer(GetCurrentSerialEventTarget());
+      }
+      if (mDormantTimer) {
+        mDormantTimer->InitWithNamedFuncCallback(
+            [](nsITimer*, void* aClosure) {
+              static_cast<CanvasChild*>(aClosure)->DropFreeBuffersWhenDormant();
+            },
+            this, StaticPrefs::gfx_canvas_remote_drop_buffer_milliseconds(),
+            nsITimer::TYPE_ONE_SHOT,
+            "CanvasChild::DropFreeBuffersWhenDormant"_ns);
+      }
     }
   }
 
@@ -533,7 +552,7 @@ bool CanvasChild::ShouldBeCleanedUp() const {
 
 already_AddRefed<gfx::DrawTargetRecording> CanvasChild::CreateDrawTarget(
     const RemoteTextureOwnerId& aTextureOwnerId, gfx::IntSize aSize,
-    gfx::SurfaceFormat aFormat) {
+    gfx::SurfaceFormat aFormat, bool aPreferAcceleration) {
   NS_ASSERT_OWNINGTHREAD(CanvasChild);
   MOZ_RELEASE_ASSERT(mTextureInfo.find(aTextureOwnerId) == mTextureInfo.end());
 
@@ -544,7 +563,7 @@ already_AddRefed<gfx::DrawTargetRecording> CanvasChild::CreateDrawTarget(
   RefPtr<gfx::DrawTarget> dummyDt = gfx::Factory::CreateDrawTarget(
       gfx::BackendType::SKIA, gfx::IntSize(1, 1), aFormat);
   RefPtr<gfx::DrawTargetRecording> dt = MakeAndAddRef<gfx::DrawTargetRecording>(
-      mRecorder, aTextureOwnerId, dummyDt, aSize);
+      mRecorder, aTextureOwnerId, dummyDt, aSize, aPreferAcceleration);
   dt->SetOptimizeTransform(true);
 
   mTextureInfo.insert({aTextureOwnerId, {}});
@@ -577,7 +596,10 @@ bool CanvasChild::EnsureDataSurfaceShmem(size_t aSizeRequired) {
   }
 
   if (ShouldGrowDataSurfaceShmem(aSizeRequired)) {
-    RecordEvent(RecordedPauseTranslation());
+    if (!mRecorder || mRecorder->HasFailed()) {
+      return false;
+    }
+
     auto shmemHandle = ipc::shared_memory::Create(aSizeRequired);
     if (!shmemHandle) {
       return false;
@@ -585,6 +607,13 @@ bool CanvasChild::EnsureDataSurfaceShmem(size_t aSizeRequired) {
 
     auto roMapping = shmemHandle.AsReadOnly().Map();
     if (!roMapping) {
+      return false;
+    }
+
+    // The translator only accepts the new buffer while paused, so we must not
+    // send it unless the pause was actually recorded.
+    RecordEvent(RecordedPauseTranslation());
+    if (mRecorder->HasFailed()) {
       return false;
     }
 
@@ -843,28 +872,29 @@ already_AddRefed<gfx::SourceSurface> CanvasChild::SnapshotExternalCanvas(
                                   ? gfx::SurfaceFormat::B8G8R8X8
                                   : gfx::SurfaceFormat::B8G8R8A8;
   gfx::IntSize size(aCanvas->GetWidth(), aCanvas->GetHeight());
-  // Create a source sourface that will be associated with the snapshot.
+  // Create the recording-side surface reference for the snapshot.
   RefPtr<gfx::SourceSurface> surface =
       aTarget->CreateExternalSourceSurface(size, format);
   if (!surface) {
     return nullptr;
   }
 
-  // Pause translation until the sync-id identifying the snapshot is received.
+  // Pause replay at this point if the translator has not processed the
+  // snapshot request for this sync ID yet.
   uint64_t syncId = ++mLastSyncId;
   mRecorder->RecordEvent(RecordedAwaitTranslationSync(syncId));
 
-  // Flush WebGL to cause any IPDL messages to get sent at this sync point.
+  // Send pending WebGL commands before requesting the back-buffer snapshot.
   aCanvas->SyncSnapshot();
 
-  // Once the IPDL message is sent to generate the snapshot, resolve the sync-id
-  // to a surface in the recording stream. The AwaitTranslationSync above will
-  // ensure this event is not translated until the snapshot is generated first.
+  // Record how replay will bind the snapshot to the surface reference. The
+  // await event above keeps replay from reaching this event before the
+  // translator has handled the request.
   mRecorder->RecordEvent(aTarget,
                          RecordedResolveExternalSnapshot(
                              syncId, gfx::ReferencePtr(surface), size, format));
 
-  // Actually send the request via IPDL to snapshot the external WebGL canvas.
+  // Send the asynchronous request after recording the resolve event.
   SendSnapshotExternalCanvas(syncId, managerId, canvasId);
 
   return surface.forget();

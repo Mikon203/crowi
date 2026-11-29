@@ -116,37 +116,58 @@ add_task(async function test_save_doorhanger_when_capture_is_off() {
       "credit-card-save-payment-method-doorhanger-description",
       "The description doesn't mention the security code"
     );
-
-    const toggle = content.querySelector("moz-toggle");
-    ok(toggle, "The security codes toggle is shown");
-    await toggle.updateComplete;
-    ok(!toggle.pressed, "The security codes toggle is off");
-    is(
-      toggle.getAttribute("data-l10n-id"),
-      "credit-card-doorhanger-dont-save-security-codes-toggle",
-      "The toggle says security codes aren't saved"
+    ok(
+      !content.querySelector("moz-toggle"),
+      "The security codes toggle isn't offered while saving them is off"
     );
     is(
       cardDetailsL10nId(content),
-      "credit-card-doorhanger-card-details-name-expiration",
+      "credit-card-doorhanger-card-details-name-expiration-2",
       "The card details leave out the uncaptured security code"
     );
 
-    await clickToggle(toggle);
-    ok(
-      Services.prefs.getBoolPref(ENABLED_PREF),
-      "Turning the toggle on turns saving security codes back on"
-    );
-    is(
-      toggle.getAttribute("data-l10n-id"),
-      "credit-card-doorhanger-always-save-security-codes-toggle",
-      "The toggle says security codes are saved"
-    );
-
-    await clickDoorhangerButton(SECONDARY_BUTTON);
+    const onChanged = waitForStorageChangedEvents("add");
+    await clickDoorhangerButton(MAIN_BUTTON);
+    await onChanged;
   });
 
+  ok(
+    !Services.prefs.getBoolPref(ENABLED_PREF),
+    "Saving security codes stays off"
+  );
   await SpecialPowers.popPrefEnv();
+
+  const creditCards = await getCreditCards();
+  is(creditCards.length, 1, "One credit card is saved");
+  ok(!creditCards[0]["cc-csc"], "The security code isn't saved");
+
+  await removeAllRecords();
+});
+
+add_task(async function test_update_doorhanger_when_capture_is_off() {
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      [SUPPORTED_PREF, "on"],
+      [ENABLED_PREF, false],
+    ],
+  });
+  await setStorage(TEST_CREDIT_CARD_1);
+
+  await withUpdateDoorhanger("123", async content => {
+    await checkPlainUpdateContent(content, { withSecurityCode: false });
+
+    const onChanged = waitForStorageChangedEvents("update");
+    await clickDoorhangerButton(MAIN_BUTTON);
+    await onChanged;
+  });
+  await SpecialPowers.popPrefEnv();
+
+  const creditCards = await getCreditCards();
+  is(creditCards.length, 1, "The existing card is updated");
+  is(creditCards[0]["cc-name"], "Mark Smith", "The card is updated");
+  ok(!creditCards[0]["cc-csc"], "The security code isn't saved");
+
+  await removeAllRecords();
 });
 
 add_task(async function test_save_doorhanger_while_json_store_serves() {
@@ -199,17 +220,17 @@ add_task(async function test_save_doorhanger_content() {
     );
     is(
       notification.getAttribute("secondarybuttonlabel"),
-      await formatLabel("credit-card-capture-dismiss-button"),
+      await formatLabel("credit-card-capture-cancel-button"),
       "The secondary button dismisses the doorhanger"
     );
     is(
       cardDetailsL10nId(content),
-      "credit-card-doorhanger-card-details-name-expiration-security-code",
+      "credit-card-doorhanger-card-details-name-expiration-security-code-2",
       "The card details note the security code"
     );
     ok(
       content.querySelector(".payments-doorhanger-options-button"),
-      "The edit button is shown"
+      "The options button is shown"
     );
 
     const toggle = content.querySelector("moz-toggle");
@@ -251,8 +272,8 @@ add_task(async function test_save_doorhanger_toggle_follows_pref() {
     );
     is(
       toggle.getAttribute("data-l10n-id"),
-      "credit-card-doorhanger-dont-save-security-codes-toggle",
-      "The toggle says security codes aren't saved"
+      "credit-card-doorhanger-always-save-security-codes-toggle",
+      "The toggle label doesn't change when the toggle is off"
     );
     is(
       descriptionL10nId(content),
@@ -261,7 +282,7 @@ add_task(async function test_save_doorhanger_toggle_follows_pref() {
     );
     is(
       cardDetailsL10nId(content),
-      "credit-card-doorhanger-card-details-name-expiration",
+      "credit-card-doorhanger-card-details-name-expiration-2",
       "The card details no longer note the security code"
     );
 
@@ -282,7 +303,7 @@ add_task(async function test_save_doorhanger_toggle_follows_pref() {
     );
     is(
       cardDetailsL10nId(content),
-      "credit-card-doorhanger-card-details-name-expiration-security-code",
+      "credit-card-doorhanger-card-details-name-expiration-security-code-2",
       "The card details note the security code again"
     );
 
@@ -310,12 +331,61 @@ add_task(async function test_save_doorhanger_without_security_code() {
     );
     is(
       cardDetailsL10nId(content),
-      "credit-card-doorhanger-card-details-name-expiration",
+      "credit-card-doorhanger-card-details-name-expiration-2",
       "The card details leave out the missing security code"
     );
     ok(
       content.querySelector("moz-toggle"),
       "The security codes toggle is still offered"
+    );
+    await clickDoorhangerButton(SECONDARY_BUTTON);
+  });
+
+  await SpecialPowers.popPrefEnv();
+});
+
+add_task(async function test_save_doorhanger_long_cardholder_name() {
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      [SUPPORTED_PREF, "on"],
+      [ENABLED_PREF, true],
+    ],
+  });
+
+  const name = "Cardholder".repeat(20);
+  const values = { ...CC_VALUES, "#cc-name": name };
+  await withDoorhanger(values, async content => {
+    // A reopen re-renders the content, so query the line inside the wait.
+    let lineTwo;
+    await TestUtils.waitForCondition(() => {
+      lineTwo = content.querySelector(".line-two");
+      return lineTwo?.isConnected && lineTwo.textContent.includes(name);
+    }, "Wait for the cardholder name to be localized");
+    const box = content.querySelector(".desc-message-box");
+    const button = content.querySelector(".payments-doorhanger-options-button");
+    const nameItem = lineTwo.querySelector(".card-name");
+    const boxRect = box.getBoundingClientRect();
+    const buttonRect = button.getBoundingClientRect();
+    Assert.greater(buttonRect.width, 0, "The edit button has a width");
+    Assert.lessOrEqual(
+      Math.round(buttonRect.right),
+      Math.round(boxRect.right),
+      "The edit button stays inside the card preview"
+    );
+    Assert.lessOrEqual(
+      Math.round(lineTwo.getBoundingClientRect().right),
+      Math.round(buttonRect.left),
+      "The card details do not overlap the edit button"
+    );
+    Assert.greater(
+      nameItem.scrollWidth,
+      nameItem.clientWidth,
+      "The cardholder name is truncated"
+    );
+    Assert.lessOrEqual(
+      lineTwo.scrollWidth,
+      lineTwo.clientWidth,
+      "The expiration and security code stay visible"
     );
     await clickDoorhangerButton(SECONDARY_BUTTON);
   });
@@ -350,7 +420,7 @@ add_task(async function test_save_with_toggle_on_stores_security_code() {
   is(creditCards.length, 1, "One credit card is saved");
   is(creditCards[0]["cc-name"], "User 1", "The card is saved");
   is(
-    creditCards[0]["cc-csc"],
+    await decryptCreditCardSecurityCode(creditCards[0]),
     "123",
     "The security code is saved along with the card"
   );
@@ -379,7 +449,7 @@ add_task(async function test_save_with_toggle_off_stores_no_security_code() {
     );
     is(
       cardDetailsL10nId(content),
-      "credit-card-doorhanger-card-details-name-expiration",
+      "credit-card-doorhanger-card-details-name-expiration-2",
       "The card details no longer note the security code"
     );
 
@@ -400,7 +470,7 @@ add_task(async function test_save_with_toggle_off_stores_no_security_code() {
   is(creditCards.length, 1, "One credit card is saved");
   is(creditCards[0]["cc-name"], "User 1", "The card is saved");
   ok(
-    !creditCards[0]["cc-csc"],
+    !CreditCardRecord.hasSecurityCode(creditCards[0]),
     "The security code is not saved once the toggle is off"
   );
 
@@ -409,7 +479,7 @@ add_task(async function test_save_with_toggle_off_stores_no_security_code() {
   await SpecialPowers.popPrefEnv();
 });
 
-add_task(async function test_dismiss_saves_nothing_and_keeps_toggle() {
+add_task(async function test_dismiss_saves_nothing_and_keeps_toggle_off() {
   await SpecialPowers.pushPrefEnv({
     set: [
       [SUPPORTED_PREF, "on"],
@@ -431,20 +501,92 @@ add_task(async function test_dismiss_saves_nothing_and_keeps_toggle() {
   is((await getCreditCards()).length, 0, "Dismissing saves no card");
 
   await withDoorhanger(CC_VALUES, async content => {
-    const toggle = content.querySelector("moz-toggle");
-    await toggle.updateComplete;
-    ok(!toggle.pressed, "The toggle starts off, as it was left");
-    await clickToggle(toggle);
+    ok(
+      !content.querySelector("moz-toggle"),
+      "The toggle isn't offered once saving security codes is off"
+    );
     await clickDoorhangerButton(SECONDARY_BUTTON);
   });
 
   ok(
-    Services.prefs.getBoolPref(ENABLED_PREF),
-    "Dismissing keeps saving security codes turned on"
+    !Services.prefs.getBoolPref(ENABLED_PREF),
+    "Saving security codes stays off"
   );
   is((await getCreditCards()).length, 0, "Dismissing saves no card");
 
   await SpecialPowers.popPrefEnv();
+});
+
+add_task(async function test_reopened_doorhanger_drops_toggle_once_off() {
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      [SUPPORTED_PREF, "on"],
+      [ENABLED_PREF, true],
+    ],
+  });
+
+  await BrowserTestUtils.withNewTab(
+    { gBrowser, url: CREDITCARD_FORM_URL },
+    async function (browser) {
+      // Once hidden, the doorhanger is removed by the page load the form
+      // submission starts, so wait for that load before reopening it.
+      const onLoaded = BrowserTestUtils.browserLoaded(browser);
+      const onPopupShown = waitForPopupShown();
+      await focusUpdateSubmitForm(browser, {
+        focusSelector: "#cc-name",
+        newValues: CC_VALUES,
+      });
+      await onPopupShown;
+      await onLoaded;
+
+      const content = getNotification().querySelector(
+        ".credit-card-capture-content"
+      );
+      const toggle = content.querySelector("moz-toggle");
+      await toggle.updateComplete;
+      await clickToggle(toggle);
+      ok(
+        content.querySelector("moz-toggle"),
+        "The toggle stays while the doorhanger is open"
+      );
+
+      const { notification } = getNotification();
+      const onHidden = BrowserTestUtils.waitForPopupEvent(
+        PopupNotifications.panel,
+        "hidden"
+      );
+      PopupNotifications.panel.hidePopup();
+      await onHidden;
+
+      const onShown = waitForPopupShown();
+      notification.reshow();
+      await onShown;
+
+      const reopened = getNotification().querySelector(
+        ".credit-card-capture-content"
+      );
+      ok(
+        !reopened.querySelector("moz-toggle"),
+        "The reopened doorhanger doesn't offer the toggle once saving is off"
+      );
+
+      const onChanged = waitForStorageChangedEvents("add");
+      await clickDoorhangerButton(MAIN_BUTTON);
+      await onChanged;
+    }
+  );
+
+  ok(
+    !Services.prefs.getBoolPref(ENABLED_PREF),
+    "Saving security codes stays off"
+  );
+  await SpecialPowers.popPrefEnv();
+
+  const creditCards = await getCreditCards();
+  is(creditCards.length, 1, "One credit card is saved");
+  ok(!creditCards[0]["cc-csc"], "The security code isn't saved");
+
+  await removeAllRecords();
 });
 
 add_task(
@@ -476,7 +618,7 @@ add_task(
     is(creditCards.length, 1, "The existing card is updated");
     is(creditCards[0]["cc-name"], "Mark Smith", "The card is updated");
     is(
-      creditCards[0]["cc-csc"],
+      await decryptCreditCardSecurityCode(creditCards[0]),
       "123",
       "A form submitted with an empty security code keeps the stored one"
     );
@@ -500,7 +642,7 @@ add_task(async function test_card_details_name_the_security_code() {
     );
     is(
       id,
-      "credit-card-doorhanger-card-details-name-expiration-security-code",
+      "credit-card-doorhanger-card-details-name-expiration-security-code-2",
       "The card details note the security code"
     );
     is(
@@ -603,13 +745,13 @@ async function checkPlainUpdateContent(content, { withSecurityCode }) {
   );
   ok(
     content.querySelector(".payments-doorhanger-options-button"),
-    "The edit button is shown"
+    "The options button is shown"
   );
   is(
     cardDetailsL10nId(content),
     withSecurityCode
-      ? "credit-card-doorhanger-card-details-name-expiration-security-code"
-      : "credit-card-doorhanger-card-details-name-expiration",
+      ? "credit-card-doorhanger-card-details-name-expiration-security-code-2"
+      : "credit-card-doorhanger-card-details-name-expiration-2",
     withSecurityCode
       ? "The card details note the stored security code"
       : "The card details have no security code"
@@ -640,7 +782,7 @@ add_task(async function test_update_keeps_the_stored_security_code() {
     is(creditCards.length, 1, "The existing card is updated");
     is(creditCards[0]["cc-name"], "Mark Smith", "The card is updated");
     is(
-      creditCards[0]["cc-csc"],
+      await decryptCreditCardSecurityCode(creditCards[0]),
       "123",
       `The stored security code is kept when "${securityCode}" is submitted`
     );
@@ -671,7 +813,10 @@ add_task(async function test_update_card_without_a_security_code() {
   const creditCards = await getCreditCards();
   is(creditCards.length, 1, "The existing card is updated");
   is(creditCards[0]["cc-name"], "Mark Smith", "The card is updated");
-  ok(!creditCards[0]["cc-csc"], "The card still has no security code");
+  ok(
+    !CreditCardRecord.hasSecurityCode(creditCards[0]),
+    "The card still has no security code"
+  );
 
   await removeAllRecords();
   await SpecialPowers.popPrefEnv();
@@ -740,12 +885,12 @@ async function checkSecurityCodeUpdateContent(content) {
   );
   is(
     cardDetailsL10nId(content),
-    "credit-card-doorhanger-card-details-name-expiration-security-code",
+    "credit-card-doorhanger-card-details-name-expiration-security-code-2",
     "The card details note the security code"
   );
   ok(
     content.querySelector(".payments-doorhanger-options-button"),
-    "The edit button is shown"
+    "The options button is shown"
   );
 
   const toggle = content.querySelector("moz-toggle");
@@ -765,7 +910,7 @@ async function checkSecurityCodeUpdateContent(content) {
   );
   is(
     notification.getAttribute("secondarybuttonlabel"),
-    await formatLabel("credit-card-capture-dismiss-button"),
+    await formatLabel("credit-card-capture-cancel-button"),
     "The secondary button dismisses the doorhanger"
   );
   ok(
@@ -800,7 +945,7 @@ add_task(async function test_save_new_or_changed_security_code() {
     const creditCards = await getCreditCards();
     is(creditCards.length, 1, "The existing card is updated");
     is(
-      creditCards[0]["cc-csc"],
+      await decryptCreditCardSecurityCode(creditCards[0]),
       "456",
       storedCode
         ? "The changed security code replaces the stored one"
@@ -833,8 +978,8 @@ add_task(async function test_security_code_toggle_switches_to_plain_update() {
     );
     is(
       toggle.getAttribute("data-l10n-id"),
-      "credit-card-doorhanger-dont-save-security-codes-toggle",
-      "The toggle says security codes aren't saved"
+      "credit-card-doorhanger-always-save-security-codes-toggle",
+      "The toggle label doesn't change when the toggle is off"
     );
 
     const notification = getNotification();
@@ -848,7 +993,7 @@ add_task(async function test_security_code_toggle_switches_to_plain_update() {
     is(descriptionL10nId(content), null, "No description is shown");
     is(
       cardDetailsL10nId(content),
-      "credit-card-doorhanger-card-details-name-expiration",
+      "credit-card-doorhanger-card-details-name-expiration-2",
       "The card details no longer note the security code"
     );
     is(
@@ -882,7 +1027,7 @@ add_task(async function test_security_code_toggle_switches_to_plain_update() {
   const creditCards = await getCreditCards();
   is(creditCards.length, 1, "The existing card is updated");
   is(
-    creditCards[0]["cc-csc"],
+    await decryptCreditCardSecurityCode(creditCards[0]),
     "123",
     "Updating with the toggle off keeps the stored security code"
   );
@@ -914,8 +1059,11 @@ add_task(async function test_security_code_toggle_off_saves_new_card() {
   await SpecialPowers.pushPrefEnv({ set: [[ENABLED_PREF, true]] });
   const creditCards = await getCreditCards();
   is(creditCards.length, 2, "A new payment method is saved");
+  const codes = await Promise.all(
+    creditCards.map(card => decryptCreditCardSecurityCode(card))
+  );
   ok(
-    creditCards.every(card => card["cc-csc"] != "456"),
+    codes.every(code => code != "456"),
     "The new security code isn't saved"
   );
 
@@ -939,7 +1087,11 @@ add_task(async function test_security_code_update_dismissed() {
 
   const creditCards = await getCreditCards();
   is(creditCards.length, 1, "No card is added");
-  is(creditCards[0]["cc-csc"], "123", "The stored security code is unchanged");
+  is(
+    await decryptCreditCardSecurityCode(creditCards[0]),
+    "123",
+    "The stored security code is unchanged"
+  );
 
   await removeAllRecords();
   await SpecialPowers.popPrefEnv();
@@ -1002,7 +1154,7 @@ add_task(
         {
           header: "credit-card-save-security-code-doorhanger-header",
           main: "credit-card-capture-save-button",
-          secondary: "credit-card-capture-dismiss-button",
+          secondary: "credit-card-capture-cancel-button",
           dropdown: true,
         },
         "With the toggle back on"
@@ -1017,7 +1169,7 @@ add_task(
     await SpecialPowers.pushPrefEnv({ set: [[ENABLED_PREF, true]] });
     const creditCards = await getCreditCards();
     is(
-      creditCards[0]["cc-csc"],
+      await decryptCreditCardSecurityCode(creditCards[0]),
       "123",
       "Updating with the toggle off keeps the stored security code"
     );
@@ -1054,6 +1206,8 @@ add_task(async function test_save_doorhanger_toggle_records_telemetry() {
     await toggle.updateComplete;
 
     await clickToggle(toggle);
+    // Recording is async, so wait to keep the events in order.
+    await waitForCvvSavingToggledEvents(1);
     await clickToggle(toggle);
     Assert.deepEqual(
       await waitForCvvSavingToggledEvents(2),

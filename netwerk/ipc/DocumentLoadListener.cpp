@@ -126,16 +126,18 @@ static void SetNeedToAddURIVisit(nsIChannel* aChannel,
                            aNeedToAddURIVisit);
 }
 
-static auto SecurityFlagsForLoadInfo(nsDocShellLoadState* aLoadState)
-    -> nsSecurityFlags {
-  // TODO: Block copied from nsDocShell::DoURILoad, refactor out somewhere
+nsSecurityFlags DocumentLoadListener::SecurityFlagsForLoadInfo(
+    nsDocShellLoadState* aLoadState) {
   nsSecurityFlags securityFlags =
       nsILoadInfo::SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL;
 
   if (aLoadState->LoadType() == LOAD_ERROR_PAGE) {
     securityFlags |= nsILoadInfo::SEC_LOAD_ERROR_PAGE;
   }
-
+  // We want to inherit aLoadState->PrincipalToInherit() when:
+  // 1. ChannelShouldInheritPrincipal returns true.
+  // 2. aLoadState->URI() is not data: URI, or data: URI is not
+  //    configured as unique opaque origin.
   if (aLoadState->PrincipalToInherit()) {
     nsIURI* uri = aLoadState->URI();
     bool isSrcdoc = aLoadState->HasInternalLoadFlags(
@@ -153,16 +155,26 @@ static auto SecurityFlagsForLoadInfo(nsDocShellLoadState* aLoadState)
   return securityFlags;
 }
 
+uint32_t DocumentLoadListener::EffectiveSandboxFlags(
+    uint32_t aBaseSandboxFlags, nsSecurityFlags aSecurityFlags) {
+  if (aSecurityFlags & nsILoadInfo::SEC_LOAD_ERROR_PAGE) {
+    // We don't inherit sandbox flags inside error pages. They are our trusted
+    // documents, and thus get a different principal anyway.
+    return 0;
+  }
+  return aBaseSandboxFlags;
+}
+
 // Construct a LoadInfo object to use when creating the internal channel for a
 // Document/SubDocument load.
 static auto CreateDocumentLoadInfo(CanonicalBrowsingContext* aBrowsingContext,
                                    nsDocShellLoadState* aLoadState)
     -> already_AddRefed<LoadInfo> {
-  uint32_t sandboxFlags = aBrowsingContext->GetSandboxFlags();
+  const auto securityFlags =
+      DocumentLoadListener::SecurityFlagsForLoadInfo(aLoadState);
+  const auto sandboxFlags = DocumentLoadListener::EffectiveSandboxFlags(
+      aBrowsingContext->GetSandboxFlags(), securityFlags);
   RefPtr<LoadInfo> loadInfo;
-
-  auto securityFlags = SecurityFlagsForLoadInfo(aLoadState);
-
   if (aBrowsingContext->GetParent()) {
     loadInfo = LoadInfo::CreateForFrame(
         aBrowsingContext, aLoadState->TriggeringPrincipal(),
@@ -223,11 +235,14 @@ static auto CreateObjectLoadInfo(nsDocShellLoadState* aLoadState,
       WindowGlobalParent::GetByInnerWindowId(aInnerWindowId);
   MOZ_RELEASE_ASSERT(wgp);
 
-  auto securityFlags = SecurityFlagsForLoadInfo(aLoadState);
+  const auto securityFlags =
+      DocumentLoadListener::SecurityFlagsForLoadInfo(aLoadState);
+  const auto sandboxFlags =
+      DocumentLoadListener::EffectiveSandboxFlags(aSandboxFlags, securityFlags);
 
   RefPtr<LoadInfo> loadInfo = LoadInfo::CreateForNonDocument(
       wgp, wgp->DocumentPrincipal(), aContentPolicyType, securityFlags,
-      aSandboxFlags);
+      sandboxFlags);
 
   loadInfo->SetHasValidUserGestureActivation(
       aLoadState->HasValidUserGestureActivation());
@@ -643,6 +658,16 @@ void DocumentLoadListener::ActivateFromPrefetch(
 
   nsCOMPtr<nsILoadInfo> loadInfo = mChannel->LoadInfo();
   loadInfo->SetActivatedFromNavigationalPrefetch(true);
+  loadInfo->SetNavigationalPrefetchHadNetworkTransfer(
+      aRec->FinalResponseHadNetworkTransfer());
+
+  // Serve the record's own response rather than whatever entry a cache lookup
+  // of the navigation URL would find.
+  if (nsCOMPtr<nsIURI> cacheURI = aRec->CacheEntryURI()) {
+    if (RefPtr<net::nsHttpChannel> httpChannel = do_QueryObject(mChannel)) {
+      (void)httpChannel->SetNavigationalPrefetchCacheURI(cacheURI);
+    }
+  }
 
   LOG_SPECRULES(
       ("DocumentLoadListener::ActivateFromPrefetch: [%p] activated from "
@@ -676,6 +701,10 @@ void DocumentLoadListener::AsyncOpenAfterPrefetchWait(
              self.get(), rec));
         if (rec) {
           self->ActivateFromPrefetch(rec);
+          if (RefPtr<nsHttpChannel> httpChannel =
+                  do_QueryObject(self->mChannel)) {
+            httpChannel->SetCacheReadStart(TimeStamp::Now());
+          }
         }
         nsresult rv = self->mChannel->AsyncOpen(listener);
         if (NS_FAILED(rv)) {
@@ -1457,10 +1486,6 @@ auto DocumentLoadListener::OpenInParent(nsDocShellLoadState* aLoadState,
               browsingContext->GetContentParent(), &rv);
 }
 
-base::ProcessId DocumentLoadListener::OtherPid() const {
-  return mContentParent ? mContentParent->OtherPid() : base::ProcessId{0};
-}
-
 void DocumentLoadListener::FireStateChange(uint32_t aStateFlags,
                                            nsresult aStatus) {
   nsCOMPtr<nsIChannel> request = GetChannel();
@@ -1924,6 +1949,8 @@ void DocumentLoadListener::SerializeRedirectData(
 
   if (StaticPrefs::dom_location_ancestorOrigins_enabled()) {
     MOZ_ASSERT(XRE_IsParentProcess());
+    Span<const nsCOMPtr<nsIPrincipal>> ancestorPrincipals;
+    auto& ancestorOrigins = aArgs.loadInfo().ancestorOrigins();
     if (RefPtr bc = redirectLoadInfo->GetFrameBrowsingContext()) {
       nsCOMPtr<nsIPrincipal> resultPrincipal;
       // If this fails, we get an empty location.ancestorOrigins list
@@ -1936,26 +1963,22 @@ void DocumentLoadListener::SerializeRedirectData(
         bc->Canonical()->CreateRedactedAncestorOriginsList(resultPrincipal,
                                                            referrerPolicy);
       }
+      ancestorPrincipals =
+          bc->Canonical()->GetPossiblyRedactedAncestorOriginsList();
+    } else if (!mIsDocumentLoad && mParentWindowContext) {
+      // <object> and <embed> have no referrerpolicy, so nothing is masked.
+      nsIPrincipal* parentPrincipal = mParentWindowContext->DocumentPrincipal();
+      ancestorOrigins.AppendElement(
+          parentPrincipal->GetIsNullPrincipal() ? nullptr : parentPrincipal);
+      ancestorPrincipals = mParentWindowContext->BrowsingContext()
+                               ->GetPossiblyRedactedAncestorOriginsList();
+    }
 
-      // convert principals to IPC data
-      constexpr auto prepareInfo =
-          [](nsIPrincipal* aPrincipal) -> Maybe<ipc::PrincipalInfo> {
-        if (aPrincipal == nullptr) {
-          return Nothing();
-        }
-        ipc::PrincipalInfo data;
-        return NS_SUCCEEDED(PrincipalToPrincipalInfo(aPrincipal, &data))
-                   ? Some(std::move(data))
-                   : Nothing();
-      };
+    // The ancestorOrigins list the document should ultimately have, that we
+    // send down with load args.
 
-      // The ancestorOrigins list the document should ultimately have, that we
-      // send down with load args.
-      auto& ancestorOrigins = aArgs.loadInfo().ancestorOrigins();
-      for (const auto& ancestorPrincipal :
-           bc->Canonical()->GetPossiblyRedactedAncestorOriginsList()) {
-        ancestorOrigins.AppendElement(prepareInfo(ancestorPrincipal));
-      }
+    for (const auto& ancestorPrincipal : ancestorPrincipals) {
+      ancestorOrigins.AppendElement(ancestorPrincipal);
     }
   }
 
@@ -2371,13 +2394,22 @@ bool DocumentLoadListener::MaybeTriggerProcessSwitch(
 
                   MOZ_LOG(gProcessIsolationLog, LogLevel::Verbose,
                           ("Process Switch: Redirected load to new tab"));
+                  if (switchedContainer) {
+                    if (self->mLoadingSessionHistoryInfo) {
+                      self->mLoadingSessionHistoryInfo =
+                          aBrowsingContext->Canonical()
+                              ->RetargetLoadingSessionHistoryEntry(
+                                  startedIn, *self->mLoadingSessionHistoryInfo,
+                                  self->mChannel);
+                    }
+                    BounceTrackingState::OnLoadRetargeted(
+                        startedIn, aBrowsingContext->Canonical(),
+                        self->mLoadIdentifier);
+                    NotifyLoadRetargeted(startedIn);
+                  }
                   self->TriggerProcessSwitch(
                       MOZ_KnownLive(aBrowsingContext->Canonical()), options,
                       /* aIsNewTab */ true);
-
-                  if (switchedContainer) {
-                    NotifyLoadRetargeted(startedIn);
-                  }
                 },
             [self = RefPtr{this}](const CopyableErrorResult&) {
               MOZ_LOG(gProcessIsolationLog, LogLevel::Error,
@@ -2685,11 +2717,8 @@ void DocumentLoadListener::TriggerRedirectToRealChannel(
 
   nsTArray<ParentEndpoint> parentEndpoints(aStreamFilterRequests.Length());
   if (!aStreamFilterRequests.IsEmpty()) {
-    base::ProcessId pid =
-        contentParent ? contentParent->OtherPid() : base::ProcessId{0};
-
     for (StreamFilterRequest& request : aStreamFilterRequests) {
-      if (!pid) {
+      if (!contentParent) {
         request.mPromise->Reject(false, __func__);
         request.mPromise = nullptr;
         continue;

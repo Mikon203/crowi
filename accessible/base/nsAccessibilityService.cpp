@@ -70,6 +70,7 @@
 #include "mozilla/dom/ContentParent.h"
 #include "mozilla/dom/DOMStringList.h"
 #include "mozilla/dom/EventTarget.h"
+#include "mozilla/dom/HTMLOptGroupElement.h"
 #include "mozilla/dom/HTMLTableElement.h"
 #include "nsExceptionHandler.h"
 #include "nsIObserverService.h"
@@ -506,8 +507,12 @@ nsAccessibilityService::ListenersChanged(nsIArray* aEventChanges) {
         }
         if (!acc && nsCoreUtils::HasClickListener(content)) {
           // Create an accessible for a inaccessible element having click event
-          // handler.
-          document->ContentInserted(content, content->GetNextSibling());
+          // handler. An element that isn't rendered can't get one; frame
+          // construction will notify us if it becomes rendered later.
+          if (content->GetPrimaryFrame() ||
+              nsCoreUtils::CanCreateAccessibleWithoutFrame(content)) {
+            document->ContentInserted(content, content->GetNextSibling());
+          }
         } else if (acc) {
           if ((acc->IsHTMLLink() && !acc->AsHTMLLink()->IsLinked()) ||
               (content->IsElement() &&
@@ -926,15 +931,44 @@ void nsAccessibilityService::ComboboxOptionMaybeChanged(
 
   for (nsIContent* cur = aMutatingNode; cur; cur = cur->GetParent()) {
     if (cur->IsHTMLElement(nsGkAtoms::option)) {
-      if (LocalAccessible* accessible = document->GetAccessible(cur)) {
-        document->FireDelayedEvent(nsIAccessibleEvent::EVENT_NAME_CHANGE,
-                                   accessible);
-        break;
-      }
-      if (cur->IsHTMLElement(nsGkAtoms::select)) {
-        break;
+      HTMLComboboxAccessible::SelectedOptionLabelMaybeChanged(document, cur);
+    }
+    if (cur->IsHTMLElement(nsGkAtoms::select)) {
+      break;
+    }
+  }
+}
+
+void nsAccessibilityService::OptGroupLabelMaybeChanged(
+    PresShell* aPresShell, nsIContent* aMutatingNode) {
+  DocAccessible* document = GetDocAccessible(aPresShell);
+  if (!document) {
+    return;
+  }
+
+  for (nsIContent* cur = aMutatingNode;
+       cur && !cur->IsHTMLElement(nsGkAtoms::select); cur = cur->GetParent()) {
+    auto* group = dom::HTMLOptGroupElement::FromNodeOrNull(cur->GetParent());
+    if (!group) {
+      continue;
+    }
+    // Only a first element child legend, or an element displacing one, can
+    // affect the group label.
+    if (group->GetFirstElementChild() != cur) {
+      return;
+    }
+    if (!cur->IsHTMLElement(nsGkAtoms::legend)) {
+      dom::Element* next = cur->GetNextElementSibling();
+      if (cur != aMutatingNode || !next ||
+          !next->IsHTMLElement(nsGkAtoms::legend)) {
+        return;
       }
     }
+    if (LocalAccessible* accessible = document->GetAccessible(group)) {
+      document->FireDelayedEvent(nsIAccessibleEvent::EVENT_NAME_CHANGE,
+                                 accessible);
+    }
+    return;
   }
 }
 
@@ -1348,11 +1382,6 @@ LocalAccessible* nsAccessibilityService::CreateAccessible(
       newAcc = MakeRefPtr<HyperTextAccessible>(content, document);
     }
 
-    if (content->IsElement() && content->AsElement()->GetPseudoElementType() ==
-                                    PseudoStyleType::Picker) {
-      newAcc = MakeRefPtr<HTMLComboboxListAccessible>(content, document);
-    }
-
     // If there's still no Accessible but we do have an entry in the markup
     // map for this non-presentational element, create a generic
     // HyperTextAccessible.
@@ -1519,8 +1548,13 @@ LocalAccessible* nsAccessibilityService::CreateAccessible(
     // expose their native roles.
     if (!roleMapEntry && newAcc && aContext->HasStrongARIARole()) {
       if (frame->AccessibleType() == eHTMLTableRowType) {
-        const nsRoleMapEntry* contextRoleMap = aContext->ARIARoleMap();
-        if (!contextRoleMap->IsOfType(eTable)) {
+        LocalAccessible* table = aContext;
+        if (!aContext->IsTable() &&
+            aContext->ARIARoleMap()->role == roles::ROWGROUP) {
+          table = aContext->LocalParent();
+        }
+        if (table->HasStrongARIARole() &&
+            !table->ARIARoleMap()->IsOfType(eTable)) {
           roleMapEntry = &aria::gEmptyRoleMap;
         }
 
@@ -1796,6 +1830,10 @@ void nsAccessibilityService::Shutdown() {
   if (observerService) {
     observerService->RemoveObserver(this, NS_XPCOM_SHUTDOWN_OBSERVER_ID);
   }
+
+  nsCOMPtr<nsIEventListenerService> eventListenerService =
+      do_GetService("@mozilla.org/eventlistenerservice;1");
+  eventListenerService->RemoveListenerChangeListener(this);
 
   // Stop accessible document loader.
   DocManager::Shutdown();
@@ -2105,8 +2143,8 @@ void nsAccessibilityService::NotifyOfConsumersChange() {
 
   nsAutoString consumers;
   GetConsumers(consumers);
-  observerService->NotifyObservers(nullptr, "a11y-consumers-changed",
-                                   consumers.get());
+  observerService->NotifyWhenScriptSafe(nullptr, "a11y-consumers-changed",
+                                        consumers.get());
 }
 
 const mozilla::a11y::MarkupMapInfo* nsAccessibilityService::GetMarkupMapInfoFor(

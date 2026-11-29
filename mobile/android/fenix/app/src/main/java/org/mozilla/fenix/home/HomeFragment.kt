@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -62,7 +63,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import mozilla.components.browser.state.state.TabSessionState
 import mozilla.components.browser.state.store.BrowserStore
 import mozilla.components.compose.base.modifier.thenConditional
 import mozilla.components.compose.base.snackbar.Snackbar
@@ -95,8 +95,6 @@ import org.mozilla.fenix.HomeActivity
 import org.mozilla.fenix.NavGraphDirections
 import org.mozilla.fenix.OnLongPressedListener
 import org.mozilla.fenix.R
-import org.mozilla.fenix.biometricauthentication.AuthenticationStatus
-import org.mozilla.fenix.biometricauthentication.BiometricAuthenticationManager
 import org.mozilla.fenix.browser.BrowserFragmentDirections
 import org.mozilla.fenix.browser.SwipeGestureLayout
 import org.mozilla.fenix.browser.TabPreview
@@ -108,7 +106,6 @@ import org.mozilla.fenix.components.Components
 import org.mozilla.fenix.components.HomepageThumbnailIntegration
 import org.mozilla.fenix.components.LensFeature
 import org.mozilla.fenix.components.QrScanFenixFeature
-import org.mozilla.fenix.components.TabCollectionStorage
 import org.mozilla.fenix.components.VoiceSearchFeature
 import org.mozilla.fenix.components.accounts.FenixFxAEntryPoint
 import org.mozilla.fenix.components.appstate.AppAction
@@ -122,7 +119,6 @@ import org.mozilla.fenix.components.metrics.installSourcePackage
 import org.mozilla.fenix.components.toolbar.ToolbarPosition
 import org.mozilla.fenix.components.toolbar.TopDividerColumn
 import org.mozilla.fenix.compose.snackbar.SnackbarState
-import org.mozilla.fenix.compose.verticalFadingEdges
 import org.mozilla.fenix.ext.application
 import org.mozilla.fenix.ext.components
 import org.mozilla.fenix.ext.hideToolbar
@@ -137,7 +133,6 @@ import org.mozilla.fenix.home.collections.migration.CollectionsMigrationCardMidd
 import org.mozilla.fenix.home.collections.migration.CollectionsMigrationCardState
 import org.mozilla.fenix.home.collections.migration.CollectionsMigrationCardStore
 import org.mozilla.fenix.home.ext.showWallpaperOnboardingDialog
-import org.mozilla.fenix.home.logo.LogoController
 import org.mozilla.fenix.home.logo.TrackingProtectionController
 import org.mozilla.fenix.home.pocket.controller.DefaultPocketStoriesController
 import org.mozilla.fenix.home.privatebrowsing.controller.DefaultPrivateBrowsingController
@@ -152,15 +147,19 @@ import org.mozilla.fenix.home.sessioncontrol.DefaultSessionControlController
 import org.mozilla.fenix.home.sessioncontrol.SessionControlController
 import org.mozilla.fenix.home.sessioncontrol.SessionControlControllerCallback
 import org.mozilla.fenix.home.sessioncontrol.SessionControlInteractor
+import org.mozilla.fenix.home.sports.SportsWidgetController
+import org.mozilla.fenix.home.sports.createSportsWidgetShareThumbnail
 import org.mozilla.fenix.home.store.HomeToolbarStoreBuilder
 import org.mozilla.fenix.home.store.HomepageState
 import org.mozilla.fenix.home.termsofuse.DefaultPrivacyNoticeBannerController
+import org.mozilla.fenix.home.toolbar.CollapsingTopBarState
 import org.mozilla.fenix.home.toolbar.DefaultToolbarController
 import org.mozilla.fenix.home.toolbar.FenixHomeToolbar
 import org.mozilla.fenix.home.toolbar.HomeNavigationBar
 import org.mozilla.fenix.home.toolbar.HomeToolbarComposable
 import org.mozilla.fenix.home.toolbar.HomeToolbarComposable.Companion.DirectToSearchConfig
 import org.mozilla.fenix.home.toolbar.WallpaperToolbarScrim
+import org.mozilla.fenix.home.toolbar.collapsingTopBar
 import org.mozilla.fenix.home.toolbar.homepageToolbarColors
 import org.mozilla.fenix.home.topsites.DefaultTopSitesView
 import org.mozilla.fenix.home.topsites.TopSitesBinding
@@ -169,7 +168,9 @@ import org.mozilla.fenix.home.topsites.controller.TopSitesSource
 import org.mozilla.fenix.home.topsites.getTopSitesConfig
 import org.mozilla.fenix.home.ui.HomeSwipeIntegration
 import org.mozilla.fenix.home.ui.Homepage
+import org.mozilla.fenix.home.ui.MiddleSearchPinState
 import org.mozilla.fenix.home.ui.WallpaperBackground
+import org.mozilla.fenix.home.ui.rememberMiddleSearchPinState
 import org.mozilla.fenix.ipprotection.store.Surface as IPProtectionSurface
 import org.mozilla.fenix.ipprotection.ui.IPProtectionBottomSheetFragment
 import org.mozilla.fenix.messaging.DefaultMessageController
@@ -192,6 +193,7 @@ import org.mozilla.fenix.search.awesomebar.AwesomeBarComposable
 import org.mozilla.fenix.snackbar.FenixSnackbarDelegate
 import org.mozilla.fenix.snackbar.SnackbarBinding
 import org.mozilla.fenix.tabgroups.TabGroupsStrip
+import org.mozilla.fenix.tabgroups.navigateToExpandedTabGroup
 import org.mozilla.fenix.tabgroups.strip.TabGroupsStripScrollViewModel
 import org.mozilla.fenix.tabgroups.strip.observeSelectedTabForNavigation
 import org.mozilla.fenix.tabgroups.strip.redux.TabGroupsStripAction
@@ -236,20 +238,6 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
     private val browsingModeManager
         get() = (activity as HomeActivity).browsingModeManager
 
-    private val collectionStorageObserver =
-        object : TabCollectionStorage.Observer {
-            override fun onTabsAdded(tabCollection: TabCollection, sessions: List<TabSessionState>) {
-                if (sessions.size == 1) {
-                    showComposeSnackbar(
-                        SnackbarState(
-                            message = requireContext().getString(R.string.create_collection_tab_saved_2),
-                            duration = SnackbarState.Duration.Preset.Long,
-                        )
-                    )
-                }
-            }
-        }
-
     private val store: BrowserStore
         get() = requireComponents.core.store
 
@@ -266,6 +254,7 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                     TabGroupsStripMiddleware(
                         tabDataCoordinator = requireComponents.tabDataCoordinator,
                         isHomepageAsNewTabEnabled = { context?.components?.settings?.enableHomepageAsNewTab ?: false },
+                        expandGroup = { navigateToExpandedTabGroup(it) },
                         scope = lifecycleScope,
                     ),
                     TabGroupsStripTelemetryMiddleware(
@@ -568,7 +557,7 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                 .navigate(NavGraphDirections.actionGlobalUnlockPrivateTabsFragment(NavigationOrigin.HOME_PAGE))
         }
 
-        toolbarView.build(requireComponents.settings.isHomepageMiddleSearchEnabled)
+        toolbarView.build()
 
         requireComponents.appStore.state.wasLastTabClosedPrivate?.also {
             showUndoSnackbar(requireContext().tabClosedUndoMessage(it))
@@ -720,6 +709,27 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                 var bottomBarHeight by remember { mutableIntStateOf(0) }
                 val fadeContentEdges = isOverUniversalEdgeToEdgeWallpaper(appState.value)
                 val searchBackgroundColor = toolbarView.searchBackgroundColor()
+                val middleSearchPinState = rememberMiddleSearchPinState()
+                val collapsingTopBarState =
+                    remember(middleSearchPinState) {
+                        CollapsingTopBarState(
+                            distanceBeforeCollapse = {
+                                middleSearchPinState.distance?.toFloat() ?: Float.POSITIVE_INFINITY
+                            },
+                            remainingScroll = {
+                                with(middleSearchPinState.scrollState) { (maxValue - value).toFloat() }
+                            },
+                        )
+                    }
+                val isTopBarCollapsible =
+                    settings.isHomepageMiddleSearchEnabled && !appState.value.searchState.isSearchActive
+
+                LaunchedEffect(isTopBarCollapsible) {
+                    collapsingTopBarState.isEnabled = isTopBarCollapsible
+                    if (!isTopBarCollapsible) {
+                        collapsingTopBarState.expand()
+                    }
+                }
 
                 LaunchedEffect(currentWallpaper.name, isPrivateMode, searchBackgroundColor) {
                     applyWallpaperSystemBarsTheme(
@@ -745,19 +755,28 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
 
                         if (showToolbarScrim) {
                             WallpaperToolbarScrim(
-                                topContentHeight = topBarHeight,
-                                bottomContentHeight = bottomBarHeight,
+                                topContentHeight = { topBarHeight },
+                                bottomContentHeight = { bottomBarHeight },
                             )
                         }
 
                         Scaffold(
-                            modifier = Modifier.fillMaxSize().systemBarsPadding().displayCutoutPadding().imePadding(),
+                            modifier =
+                                Modifier.fillMaxSize()
+                                    .systemBarsPadding()
+                                    .displayCutoutPadding()
+                                    .imePadding()
+                                    .nestedScroll(collapsingTopBarState.nestedScrollConnection),
                             topBar = {
                                 HomeTopBar(
                                     settings = settings,
                                     isToolbarAtTop = isToolbarAtTop,
                                     captureToolbarBounds = captureToolbarBounds,
-                                    modifier = Modifier.onSizeChanged { topBarHeight = it.height },
+                                    modifier =
+                                        Modifier.onSizeChanged { topBarHeight = it.height }
+                                            .thenConditional(Modifier.collapsingTopBar(collapsingTopBarState)) {
+                                                settings.isHomepageMiddleSearchEnabled
+                                            },
                                 )
                             },
                             bottomBar = {
@@ -775,6 +794,7 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                                 appState = appState.value,
                                 privacyNoticeBannerState = privacyNoticeBannerState.value,
                                 collectionsMigrationCardState = collectionsMigrationCardState.value,
+                                middleSearchPinState = middleSearchPinState,
                                 settings = settings,
                                 innerPadding = innerPadding,
                                 fadeContentEdges = fadeContentEdges,
@@ -976,6 +996,7 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
         appState: AppState,
         privacyNoticeBannerState: PrivacyNoticeBannerState,
         collectionsMigrationCardState: CollectionsMigrationCardState,
+        middleSearchPinState: MiddleSearchPinState,
         settings: Settings,
         innerPadding: PaddingValues,
         fadeContentEdges: Boolean,
@@ -1015,13 +1036,8 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                 onTopSitesItemBound = {
                     StartupTimeline.onTopSitesItemBound(activity = (requireActivity() as HomeActivity))
                 },
-                onMiddleSearchBarVisibilityChanged = { isVisible ->
-                    toolbarView.updateAddressBarVisibility(!isVisible)
-                },
-                modifier =
-                    Modifier.thenConditional(Modifier.verticalFadingEdges(HOMEPAGE_EDGE_FADE_LENGTH)) {
-                        fadeContentEdges
-                    },
+                middleSearchPinState = middleSearchPinState,
+                contentFadeLength = HOMEPAGE_EDGE_FADE_LENGTH.takeIf { fadeContentEdges },
             )
 
             if (microsurveyVisible) {
@@ -1233,9 +1249,6 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
             )
         }
 
-        // We only want this observer live just before we navigate away to the collection creation screen
-        requireComponents.core.tabCollectionStorage.unregister(collectionStorageObserver)
-
         // Trigger review prompt logic and show the appropriate prompt variation if applicable
         requireComponents.appStore.dispatch(CheckIfEligibleForReviewPrompt)
 
@@ -1295,10 +1308,6 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
         components.useCases.sessionUseCases.updateLastAccess()
 
         evaluateMessagesForMicrosurvey(components)
-
-        BiometricAuthenticationManager.biometricAuthenticationNeededInfo.shouldShowAuthenticationPrompt = true
-        BiometricAuthenticationManager.biometricAuthenticationNeededInfo.authenticationStatus =
-            AuthenticationStatus.NOT_AUTHENTICATED
     }
 
     private fun evaluateMessagesForMicrosurvey(components: Components) =
@@ -1371,10 +1380,6 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
             .also { observer ->
                 requireComponents.core.tabCollectionStorage.getCollections().observe(this, observer)
             }
-    }
-
-    private fun registerCollectionStorageObserver() {
-        requireComponents.core.tabCollectionStorage.register(collectionStorageObserver, this)
     }
 
     private fun openTabsTray() {
@@ -1467,6 +1472,7 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                     RecentTabsListFeature(
                         browserStore = requireComponents.core.store,
                         appStore = requireComponents.appStore,
+                        tabDataCoordinator = requireComponents.tabDataCoordinator,
                     ),
                 owner = viewLifecycleOwner,
                 view = view,
@@ -1647,8 +1653,12 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                             ),
                     )
             },
-            navigateToIpProtection = {
-                IPProtectionBottomSheetFragment.showPrompt(fragment = this, surface = IPProtectionSurface.HOMEPAGE)
+            navigateToIpProtection = { promptDetails ->
+                IPProtectionBottomSheetFragment.showPrompt(
+                    fragment = this,
+                    surface = IPProtectionSurface.HOMEPAGE,
+                    promptDetails = promptDetails,
+                )
             },
         )
     }
@@ -1719,11 +1729,22 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                         navController = findNavController(),
                         currentSessionId = requireComponents.core.store.state.selectedTabId,
                     ),
-                logoController =
-                    LogoController(
-                        longFoxFeature = requireComponents.core.longFoxFeature,
-                        context = requireActivity(),
-                        longFoxEnabled = requireComponents.settings.longfoxEnabled,
+                sportsWidgetController =
+                    SportsWidgetController(
+                        navController = findNavController(),
+                        fenixBrowserUseCases = requireComponents.useCases.fenixBrowserUseCases,
+                        shareUseCases = requireComponents.useCases.shareUseCases,
+                        settings = requireComponents.settings,
+                        shareTitle =
+                            getString(
+                                R.string.wrex_widget_share_title,
+                                getString(R.string.firefox),
+                                getString(R.string.wrex_widget_team_name),
+                            ),
+                        createShareThumbnail = {
+                            createSportsWidgetShareThumbnail(requireContext().applicationContext)
+                        },
+                        scope = viewLifecycleOwner.lifecycleScope,
                     ),
             )
     }
@@ -1783,10 +1804,6 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                 .apply {
                     registerCallback(
                         object : SessionControlControllerCallback {
-                            override fun registerCollectionStorageObserver() {
-                                this@HomeFragment.registerCollectionStorageObserver()
-                            }
-
                             override fun removeCollection(tabCollection: TabCollection) {
                                 this@HomeFragment.removeCollection(tabCollection)
                             }

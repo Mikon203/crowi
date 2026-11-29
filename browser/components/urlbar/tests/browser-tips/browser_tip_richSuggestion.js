@@ -28,7 +28,7 @@ add_task(async function ui() {
       type: "test",
       icon: "chrome://global/skin/icons/search-glass.svg",
       titleL10n: { id: "urlbar-search-tips-confirm" },
-      descriptionL10n: { id: "urlbar-dismissal-acknowledgment-weather" },
+      descriptionL10n: { id: "urlbar-feedback-acknowledgment" },
       buttons: [
         {
           url: "https://example.com/tab",
@@ -70,15 +70,17 @@ add_task(async function ui() {
 
   info("Check the title");
   let title = row.querySelector(".urlbarView-title");
-  Assert.equal(title.dataset.l10nId, "urlbar-search-tips-confirm");
+  let l10nNode = await BrowserTestUtils.waitForMutationCondition(
+    title,
+    { childList: true },
+    () => title.querySelector(".urlbarView-title-l10n")
+  );
+  Assert.equal(l10nNode.dataset.l10nId, "urlbar-search-tips-confirm");
   Assert.ok(BrowserTestUtils.isVisible(title));
 
   info("Check the description");
   let description = row.querySelector(".urlbarView-row-body-description");
-  Assert.equal(
-    description.dataset.l10nId,
-    "urlbar-dismissal-acknowledgment-weather"
-  );
+  Assert.equal(description.dataset.l10nId, "urlbar-feedback-acknowledgment");
   Assert.ok(BrowserTestUtils.isVisible(description));
 
   info("Check the first button");
@@ -163,7 +165,8 @@ add_task(async function learn_more() {
 
     if (topic) {
       info("Activate learn more link and check");
-      let expectedURL = `http://127.0.0.1:8888/support-dummy/${topic}`;
+      let expectedURL =
+        Services.urlFormatter.formatURLPref("app.support.baseURL") + topic;
       let newTabOpened = BrowserTestUtils.waitForNewTab(gBrowser, expectedURL);
 
       EventUtils.synthesizeKey("KEY_Tab");

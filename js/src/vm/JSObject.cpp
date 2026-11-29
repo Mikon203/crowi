@@ -18,6 +18,7 @@
 #include "builtin/BigInt.h"
 #include "builtin/Date.h"
 #include "builtin/MapObject.h"
+#include "builtin/ModuleObject.h"
 #include "builtin/Number.h"
 #include "builtin/Object.h"
 #include "builtin/String.h"
@@ -1514,6 +1515,8 @@ bool js::SetPrototype(JSContext* cx, HandleObject obj, HandleObject proto,
     }
   }
 
+  MaybePreserveDOMWrapper(cx, obj);
+
   Rooted<TaggedProto> taggedProto(cx, TaggedProto(proto));
   if (!JSObject::setProtoUnchecked(cx, obj, taggedProto)) {
     return false;
@@ -1581,6 +1584,8 @@ bool js::PreventExtensions(JSContext* cx, HandleObject obj,
     // non-extensible; that's fine because these changes are not observable.
     ObjectElements::PrepareForPreventExtensions(cx, nobj);
   }
+
+  MaybePreserveDOMWrapper(cx, obj);
 
   // Finally, set the NotExtensible flag on the Shape and ObjectElements.
   if (!JSObject::setFlag(cx, obj, ObjectFlag::NotExtensible)) {
@@ -2818,7 +2823,7 @@ void JSObject::addSizeOfExcludingThis(mozilla::MallocSizeOf mallocSizeOf,
   // Other things may be measured in the future if DMD indicates it is
   // worthwhile.
   if (is<JSFunction>() || is<PlainObject>() || is<ArrayObject>() ||
-      is<CallObject>() || is<RegExpObject>() || is<ProxyObject>()) {
+      is<CallObject>() || is<RegExpObject>()) {
     // Do nothing.  But this function is hot, and we win by getting the
     // common cases out of the way early.  Some stats on the most common
     // classes, as measured during a vanilla browser session:
@@ -2827,13 +2832,17 @@ void JSObject::addSizeOfExcludingThis(mozilla::MallocSizeOf mallocSizeOf,
     // - (16.9%, 88.6%): Array
     // - ( 3.9%, 92.5%): Call
     // - ( 2.8%, 95.3%): RegExp
-    // - ( 1.0%, 96.4%): Proxy
 
     // Note that any JSClass that is special cased below likely needs to
     // specify the JSCLASS_DELAY_METADATA_BUILDER flag, or else we will
     // probably crash if the object metadata callback attempts to get the
     // size of the new object (which Debugger code does) before private
     // slots are initialized.
+  } else if (is<ProxyObject>()) {
+    if (is<ModuleNamespaceObject>()) {
+      info->objectsMallocHeapMisc +=
+          as<ModuleNamespaceObject>().sizeOfMallocData(mallocSizeOf);
+    }
   } else if (is<ArgumentsObject>()) {
     info->objectsGCBufferMisc += as<ArgumentsObject>().sizeOfMisc();
   } else if (is<MapObject>()) {

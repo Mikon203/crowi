@@ -326,6 +326,22 @@ def get_branch_repo(config):
     ]
 
 
+def get_source_git_env(config):
+    prefix = config.graph_config["project-repo-param-prefix"]
+    if config.params["repository_type"] == "git":
+        git_repo = get_branch_repo(config)
+        git_rev = get_branch_rev(config)
+    else:
+        git_repo = config.params.get(f"{prefix}head_git_repository")
+        git_rev = config.params.get(f"{prefix}head_git_rev")
+    if not (git_repo and git_rev):
+        return {}
+    return {
+        "MOZ_SOURCE_GIT_REPO": git_repo,
+        "MOZ_SOURCE_GIT_CHANGESET": git_rev,
+    }
+
+
 def get_project_alias(config):
     if config.params["tasks_for"].startswith("github-pull-request"):
         return f"{config.params['project']}-pr"
@@ -641,6 +657,9 @@ def build_docker_worker_payload(config, task, task_def):
 
     if "max-run-time" in worker:
         payload["maxRunTime"] = worker["max-run-time"]
+        # Let run-task know how long the task may run, so that it can abort
+        # the task's processes shortly before the worker kills them.
+        payload["env"]["TASKCLUSTER_MAX_RUN_TIME"] = str(worker["max-run-time"])
 
     run_task = is_run_task(payload.get("command", [""])[0])
 
@@ -831,6 +850,9 @@ def build_generic_worker_payload(config, task, task_def):
             task_def["payload"]["onExitStatus"]["retry"].extend([4])
 
     env = worker.get("env", {})
+    # Let run-task know how long the task may run, so that it can abort the
+    # task's processes shortly before the worker kills them.
+    env["TASKCLUSTER_MAX_RUN_TIME"] = str(worker["max-run-time"])
 
     # Never enable sccache on the toolchains repo, as there is no benefit from it
     # because each push uses a different compiler.
@@ -2547,14 +2569,7 @@ def build_task(config, tasks):
                     "MOZ_SOURCE_CHANGESET": get_branch_rev(config),
                     "MOZ_SOURCE_REPO": get_branch_repo(config),
                 })
-                prefix = config.graph_config["project-repo-param-prefix"]
-                git_repo = config.params.get(f"{prefix}head_git_repository")
-                git_rev = config.params.get(f"{prefix}head_git_rev")
-                if git_repo and git_rev:
-                    env.update({
-                        "MOZ_SOURCE_GIT_REPO": git_repo,
-                        "MOZ_SOURCE_GIT_CHANGESET": git_rev,
-                    })
+                env.update(get_source_git_env(config))
 
         dependencies = task.get("dependencies", {})
         if_dependencies = task.get("if-dependencies", [])

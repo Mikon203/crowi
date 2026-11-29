@@ -185,7 +185,7 @@ export class UrlbarSearchOneOffs extends SearchOneOffs {
         "searchbar-engine-one-off-add-engine"
       )
     ) {
-      this.input.controller.engagementEvent.discard();
+      this.input.controller.session.discard();
       this.selectedButton.doCommand();
       this.selectedButton = null;
       return;
@@ -242,7 +242,10 @@ export class UrlbarSearchOneOffs extends SearchOneOffs {
         this.input.setSearchMode(searchMode, newTab.linkedBrowser);
         if (userTypedSearchString) {
           // Set the search string for the new tab.
-          newTab.linkedBrowser.userTypedValue = this.input.value;
+          newTab.linkedBrowser.urlbarOverride = {
+            value: this.input.value,
+            typed: true,
+          };
         }
         if (!params?.inBackground) {
           this.input.browserWindow.gBrowser.selectedTab = newTab;

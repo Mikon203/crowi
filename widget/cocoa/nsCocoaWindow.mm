@@ -48,6 +48,7 @@
 #include "nsIDOMWindowUtils.h"
 #include "nsIInterfaceRequestorUtils.h"
 #include "nsILocalFileMac.h"
+#include "nsIObserverService.h"
 #include "nsIRollupListener.h"
 #include "nsIScreenManager.h"
 #include "nsISupportsPrimitives.h"
@@ -82,6 +83,7 @@
 #include "mozilla/Preferences.h"
 #include "mozilla/PresShell.h"
 #include "mozilla/ScopeExit.h"
+#include "mozilla/Services.h"
 #include "mozilla/StaticPrefs_apz.h"
 #include "mozilla/StaticPrefs_browser.h"
 #include "mozilla/StaticPrefs_general.h"
@@ -623,6 +625,33 @@ nsresult nsCocoaWindow::SynthesizeNativeTouchpadDoubleTap(
   return NS_OK;
 
   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE);
+}
+
+nsresult nsCocoaWindow::SynthesizeNativeTouchpadPan(
+    TouchpadGesturePhase aEventPhase, mozilla::LayoutDeviceIntPoint aPoint,
+    double aDeltaX, double aDeltaY, int32_t aModifierFlags,
+    nsISynthesizedEventCallback* aCallback) {
+  CGScrollPhase phase;
+  switch (aEventPhase) {
+    case PHASE_BEGIN:
+      phase = kCGScrollPhaseBegan;
+      break;
+    case PHASE_UPDATE:
+      phase = kCGScrollPhaseChanged;
+      break;
+    case PHASE_END:
+      phase = kCGScrollPhaseEnded;
+      break;
+    default: {
+      AutoSynthesizedEventCallbackNotifier notifier(aCallback);
+      return NS_ERROR_INVALID_ARG;
+    }
+  }
+
+  // Cocoa scroll deltas are positive when scrolling up / to the left.
+  return SynthesizeNativeMouseScrollEvent(
+      aPoint, phase, -aDeltaX, -aDeltaY, 0,
+      nsIWidget::NativeModifiers::NO_MODIFIERS, 0, aCallback);
 }
 
 bool nsCocoaWindow::SendEventToNativeMenuSystem(NSEvent* aEvent) {
@@ -1268,7 +1297,9 @@ NSView<mozView>* nsCocoaWindow::GetEditorView() {
   // widget synchronously and that causes Cocoa asking current window level.
   // In this case, it's not safe to flush layout on the document and we don't
   // need any layout information right now.
-  queryContentState.mNeedsToFlushLayout = false;
+  QueryContentOptions options;
+  options.mNeedsToFlushLayout = false;
+  queryContentState.Init(options);
   DispatchWindowEvent(queryContentState);
   if (queryContentState.Succeeded() &&
       queryContentState.mReply->mFocusedWidget) {
@@ -2550,7 +2581,10 @@ NSEvent* gLastDragMouseDownEvent = nil;  // [strong]
   // window state when the second click's mouseUp is handled here. Snapshot
   // the zoomed state on the first mouseUp and skip our own toggle if it
   // already changed when checked in the second mouseUp.
-  if (nsCocoaFeatures::OnGoldenGateOrLater() && [theEvent clickCount] == 1) {
+  // This no longer reproduces on macOS 27.2.1.
+  bool needsNativeZoomCheck = nsCocoaFeatures::OnGoldenGateOrLater() &&
+                              !nsCocoaFeatures::IsAtLeastVersion(27, 2, 1);
+  if (needsNativeZoomCheck && [theEvent clickCount] == 1) {
     mZoomStateAtLastSingleClick = [[self window] isZoomed];
   }
 
@@ -2559,7 +2593,7 @@ NSEvent* gLastDragMouseDownEvent = nil;  // [strong]
       !mGeckoChild->GetNonDraggableRegion().Contains(pos.x, pos.y)) {
     // Did the window state already change?
     bool zoomStateAlreadyChanged =
-        nsCocoaFeatures::OnGoldenGateOrLater() &&
+        needsNativeZoomCheck &&
         ([[self window] isZoomed] != mZoomStateAtLastSingleClick);
 
     if (!zoomStateAlreadyChanged) {
@@ -2748,7 +2782,8 @@ static bool ShouldDispatchBackForwardCommandForMouseButton(int16_t aButton) {
   }
 
   int16_t button = nsCocoaUtils::ButtonForEvent(theEvent);
-  if (ShouldDispatchBackForwardCommandForMouseButton(button)) {
+  if (ShouldDispatchBackForwardCommandForMouseButton(button) &&
+      !StaticPrefs::dom_event_mouse_xbuttons_enabled()) {
     WidgetCommandEvent appCommandEvent(
         true,
         (button == MouseButton::eX2) ? nsGkAtoms::Forward : nsGkAtoms::Back,
@@ -2777,7 +2812,10 @@ static bool ShouldDispatchBackForwardCommandForMouseButton(int16_t aButton) {
   }
 
   int16_t button = nsCocoaUtils::ButtonForEvent(theEvent);
-  if (ShouldDispatchBackForwardCommandForMouseButton(button)) {
+  const bool shouldDispatchBackForward =
+      ShouldDispatchBackForwardCommandForMouseButton(button);
+  if (!StaticPrefs::dom_event_mouse_xbuttons_enabled() &&
+      shouldDispatchBackForward) {
     return;
   }
 
@@ -2785,6 +2823,10 @@ static bool ShouldDispatchBackForwardCommandForMouseButton(int16_t aButton) {
                               WidgetMouseEvent::eReal);
   [self convertCocoaMouseEvent:theEvent toGeckoEvent:&geckoEvent];
   geckoEvent.mButton = button;
+  if (shouldDispatchBackForward) {
+    geckoEvent.mCommand =
+        button == MouseButton::eX2 ? nsGkAtoms::Forward : nsGkAtoms::Back;
+  }
 
   nsAutoRetainCocoaObject kungFuDeathGrip(self);
   mGeckoChild->DispatchInputEvent(&geckoEvent);
@@ -3900,10 +3942,18 @@ static gfx::IntPoint GetIntegerDeltaForEvent(NSEvent* aEvent) {
 
   if (dragSession) {
     if (aMessage == eDragOver) {
-      // fire the drag event at the source. Just ignore whether it was
-      // cancelled or not as there isn't actually a means to stop the drag
-      dragSession->FireDragEventAtSource(
-          eDrag, nsCocoaUtils::ModifiersForEvent([NSApp currentEvent]));
+      nsCOMPtr<nsIWidget> sourceWidget = dragSession->GetSourceWidget();
+      if (sourceWidget == mGeckoChild) {
+        NSPoint draggingLoc = [aSender draggingLocation];
+        LayoutDeviceIntPoint point =
+            [self convertWindowCoordinates:draggingLoc];
+
+        // fire the drag event at the source. Just ignore whether it was
+        // cancelled or not as there isn't actually a means to stop the drag
+        dragSession->FireDragEventAtSource(
+            eDrag, nsCocoaUtils::ModifiersForEvent([NSApp currentEvent]),
+            point);
+      }
       dragSession->SetCanDrop(false);
     } else if (aMessage == eDrop) {
       // We make the assumption that the dragOver handlers have correctly set
@@ -5483,7 +5533,7 @@ void nsCocoaWindow::Destroy() {
 
   if (mInFullScreenMode && !mInNativeFullScreenMode) {
     // Keep these calls balanced for emulated fullscreen.
-    nsCocoaUtils::HideOSChromeOnScreen(false);
+    nsCocoaUtils::HideOSChromeOnScreen(false, mShouldPreventAppSwitching);
   }
 
   // Destroy the native window here (and not wait for that to happen in our
@@ -6487,6 +6537,7 @@ void nsCocoaWindow::CocoaWindowWillEnterFullscreen(bool aFullscreen) {
 }
 
 void nsCocoaWindow::CocoaWindowDidEnterFullscreen(bool aFullscreen) {
+  RefPtr<nsCocoaWindow> kungFuDeathGrip(this);
   EndOurNativeTransition();
   mHasStartedNativeFullscreen = false;
   // AppKit can finish the transition before removing its occluding overlay.
@@ -6564,6 +6615,18 @@ void nsCocoaWindow::CocoaWindowDidEnterFullscreen(bool aFullscreen) {
   if (!receivedExpectedFullscreen && mSizeMode == sizeModeBefore &&
       mWidgetListener) {
     mWidgetListener->FullscreenChangeFailed(aFullscreen);
+  }
+
+  // The fullscreen and sizemode events fire when the native transition starts,
+  // so tell observers, tests in particular, when it is over and another window
+  // can start one.
+  if (mWidgetListener) {
+    if (nsCOMPtr<nsIAppWindow> appWindow = mWidgetListener->GetAppWindow()) {
+      if (nsCOMPtr<nsIObserverService> obs = services::GetObserverService()) {
+        obs->NotifyObservers(appWindow,
+                             "macos-native-fullscreen-transition-end", nullptr);
+      }
+    }
   }
 }
 
@@ -6730,7 +6793,7 @@ void nsCocoaWindow::ProcessTransitions() {
           // The order here matters. When we exit full screen mode, we need to
           // show the Dock first, otherwise the newly-created window won't have
           // its minimize button enabled. See bug 526282.
-          nsCocoaUtils::HideOSChromeOnScreen(true);
+          nsCocoaUtils::HideOSChromeOnScreen(true, mShouldPreventAppSwitching);
           nsIWidget::InfallibleMakeFullScreen(true);
           mSuppressSizeModeEvents = false;
           UpdateFullscreenState(true, false);
@@ -6766,7 +6829,8 @@ void nsCocoaWindow::ProcessTransitions() {
             // The order here matters. When we exit full screen mode, we need to
             // show the Dock first, otherwise the newly-created window won't
             // have its minimize button enabled. See bug 526282.
-            nsCocoaUtils::HideOSChromeOnScreen(false);
+            nsCocoaUtils::HideOSChromeOnScreen(false,
+                                               mShouldPreventAppSwitching);
             nsIWidget::InfallibleMakeFullScreen(false);
             mSuppressSizeModeEvents = false;
             UpdateFullscreenState(false, false);
@@ -7350,7 +7414,7 @@ void nsCocoaWindow::SetMenuBar(RefPtr<nsMenuBarX>&& aMenuBar) {
   if (mMenuBar && ((!gSomeMenuBarPainted &&
                     RefPtr<nsMenuBarX>(
                         nsMenuUtilsX::GetHiddenWindowMenuBar()) == mMenuBar) ||
-                   mWindow.isMainWindow)) {
+                   (mWindow.isMainWindow && !IsMediaPiPWindow()))) {
     // We do an async paint in order to prevent crashes when macOS is actively
     // enumerating the menu items in `NSApp.mainMenu`.
     mMenuBar->PaintAsyncIfNeeded();
@@ -7667,6 +7731,10 @@ void nsCocoaWindow::SetSupportsNativeFullscreen(
   NS_OBJC_END_TRY_IGNORE_BLOCK;
 }
 
+void nsCocoaWindow::SetPreventAppSwitching(bool aShouldPreventAppSwitching) {
+  mShouldPreventAppSwitching = aShouldPreventAppSwitching;
+}
+
 void nsCocoaWindow::SetWindowAnimationType(
     nsIWidget::WindowAnimationType aType) {
   mAnimationType = aType;
@@ -7781,11 +7849,13 @@ already_AddRefed<nsIWidget> nsIWidget::CreateChildWindow() {
   NS_ASSERTION(geckoWidget, "Window delegate not returning a gecko widget!");
 
   RefPtr<nsMenuBarX> geckoMenuBar = geckoWidget->GetMenuBar();
-  if (!geckoMenuBar && geckoWidget->IsMediaPiPWindow()) {
-    // The Picture-in-Picture player has no menu bar of its own. Show the hidden
-    // window's, as when no window is main, rather than one with only the
-    // application menu.
-    geckoMenuBar = nsMenuUtilsX::GetHiddenWindowMenuBar();
+  if (geckoWidget->IsMediaPiPWindow()) {
+    // The Picture-in-Picture player's document has no <menubar>, so its own
+    // menu bar is empty. Show the hidden window's, as when no window is main.
+    if (RefPtr<nsMenuBarX> hiddenWindowMenuBar =
+            nsMenuUtilsX::GetHiddenWindowMenuBar()) {
+      geckoMenuBar = std::move(hiddenWindowMenuBar);
+    }
   }
   if (geckoMenuBar) {
     // We do an async paint in order to prevent crashes when macOS is actively

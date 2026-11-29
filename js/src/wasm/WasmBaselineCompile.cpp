@@ -791,7 +791,7 @@ bool BaseCompiler::endFunction() {
   JitSpew(JitSpew_Codegen, "# endFunction: start of function epilogue");
 
   // Always branch to returnLabel_.
-  masm.breakpoint();
+  masm.crash();
 
   // Patch the add in the prologue so that it checks against the correct
   // frame size. Flush the constant pool in case it needs to be patched.
@@ -834,6 +834,8 @@ bool BaseCompiler::endFunction() {
 
     restoreRegisterReturnValues(resultType);
   }
+
+  masm.bind(&returnCallFallbackLabel_);
 
 #ifndef RABALDR_PIN_INSTANCE
   // To satisy instance extent invariant we need to reload InstanceReg because
@@ -1088,7 +1090,7 @@ void BaseCompiler::insertPerFunctionDebugStub() {
 
   // Jump to the per-module debug stub, which calls onwards to C++ land.
   masm.bind(&L);
-  masm.jump(Address(InstanceReg, Instance::offsetOfDebugStub()));
+  masm.tailJump(Address(InstanceReg, Instance::offsetOfDebugStub()));
 }
 
 void BaseCompiler::saveRegisterReturnValues(const ResultType& resultType) {
@@ -2210,8 +2212,10 @@ bool BaseCompiler::callIndirect(uint32_t funcTypeIndex, uint32_t tableIndex,
   } else {
     ReturnCallAdjustmentInfo retCallInfo = BuildReturnCallAdjustmentInfo(
         this->funcType(), (*codeMeta_.types)[funcTypeIndex].funcType());
-    fcr =
-        masm.wasmReturnCallIndirect(desc, callee, nullCheckFailed, retCallInfo);
+    ReturnCallFallback retCallFallback(&returnCallFallbackLabel_,
+                                       fr.fixedAllocSize());
+    fcr = masm.wasmReturnCallIndirect(desc, callee, nullCheckFailed,
+                                      retCallInfo, retCallFallback);
   }
   if (compilerEnv_.debugEnabled() && fcr.isValid() &&
       !createStackMap(Some(Trap::IndirectCallToNull), fcr,
@@ -2360,7 +2364,10 @@ bool BaseCompiler::returnCallRef(const Stk& calleeRef, const FunctionCall& call,
   }
   BaselineStackMapRegistry stackMapRegistry(stackMaps_);
 
-  masm.wasmReturnCallRef(desc, callee, retCallInfo, debugStackMap,
+  ReturnCallFallback retCallFallback(&returnCallFallbackLabel_,
+                                     fr.fixedAllocSize());
+  masm.wasmReturnCallRef(desc, callee, retCallInfo, retCallFallback,
+                         debugStackMap,
                          debugStackMap ? &stackMapRegistry : nullptr);
   return true;
 }
@@ -4762,7 +4769,7 @@ bool BaseCompiler::emitBrTable() {
 
   for (uint32_t depth : depths) {
     stubs.infallibleEmplaceBack(NonAssertingLabel());
-    masm.bind(&stubs.back());
+    masm.bindIndirectTarget(&stubs.back(), TargetKind::Jump);
     shuffleStackResultsBeforeBranch(resultsBase, controlItem(depth).stackHeight,
                                     branchParams);
     controlItem(depth).bceSafeOnExit &= bceSafe_;
@@ -4858,7 +4865,7 @@ bool BaseCompiler::emitTryTable() {
   masm.jump(&skipLandingPad);
 
   StackHeight prePadHeight = fr.stackHeight();
-  uint32_t padOffset = masm.currentOffset();
+  uint32_t padOffset = masm.indirectTarget(TargetKind::Jump).offset();
   uint32_t padStackHeight = masm.framePushed();
 
   // InstanceReg is live and contains this function's instance by the exception
@@ -5354,7 +5361,8 @@ bool BaseCompiler::endTryCatch(ResultType type) {
   // The landing pad begins at this point
   TryNoteVector& tryNotes = masm.tryNotes();
   TryNote& tryNote = tryNotes[controlItem().tryNoteIndex];
-  tryNote.setLandingPad(masm.currentOffset(), masm.framePushed());
+  tryNote.setLandingPad(masm.indirectTarget(TargetKind::Jump).offset(),
+                        masm.framePushed());
 
   // Store the Instance that was left in InstanceReg by the exception
   // handling mechanism, that is this frame's Instance but with the exception
@@ -5733,7 +5741,9 @@ bool BaseCompiler::emitReturnCall() {
     CallSiteDesc desc(bytecodeOffset(), CallSiteKind::Import);
     CalleeDesc callee =
         CalleeDesc::import(codeMeta_.offsetOfFuncImportInstanceData(funcIndex));
-    masm.wasmReturnCallImport(desc, callee, retCallInfo);
+    ReturnCallFallback retCallFallback(&returnCallFallbackLabel_,
+                                       fr.fixedAllocSize());
+    masm.wasmReturnCallImport(desc, callee, retCallInfo, retCallFallback);
   } else {
     CallSiteDesc desc(bytecodeOffset(), CallSiteKind::ReturnFunc);
     masm.wasmReturnCall(desc, funcIndex, retCallInfo);
@@ -7127,8 +7137,7 @@ bool BaseCompiler::emitMemCopy() {
     int32_t signedLength;
     if (peekConst(&signedLength) && signedLength != 0 &&
         uint32_t(signedLength) <= MaxInlineMemoryCopyLength) {
-      memCopyInlineM32();
-      return true;
+      return memCopyInlineM32();
     }
   }
 

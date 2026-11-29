@@ -57,6 +57,7 @@
 #include "nsFrameLoaderOwner.h"
 #include "nsGlobalWindowOuter.h"
 #include "nsIContentAnalysis.h"
+#include "nsIHttpChannel.h"
 #include "nsIWebBrowserChrome.h"
 #include "nsIXULRuntime.h"
 #include "nsAboutProtocolUtils.h"
@@ -306,6 +307,7 @@ void CanonicalBrowsingContext::ReplacedBy(
   Transaction txn;
   txn.SetBrowserId(GetBrowserId());
   txn.SetIsAppTab(GetIsAppTab());
+  txn.SetIsMiniWindow(GetIsMiniWindow());
   txn.SetIsCaptivePortalTab(GetIsCaptivePortalTab());
   txn.SetHasSiblings(GetHasSiblings());
   txn.SetTopLevelCreatedByWebContent(GetTopLevelCreatedByWebContent());
@@ -321,7 +323,7 @@ void CanonicalBrowsingContext::ReplacedBy(
 
   if (!GetLanguageOverride().IsEmpty()) {
     // Reapply language override to update the corresponding realm.
-    txn.SetLanguageOverride(GetLanguageOverride());
+    txn.SetLanguageOverrideInternal(GetLanguageOverride());
   }
   if (!GetTimezoneOverride().IsEmpty()) {
     // Reapply timezone override to update the corresponding realm.
@@ -712,12 +714,12 @@ CanonicalBrowsingContext::CreateLoadingSessionHistoryEntryForLoad(
       return loadingInfo;
     }
 
+    WindowGlobalParent* previousWindowGlobal = GetCurrentWindowGlobal();
     loadingInfo->mPreviousEntry =
         PreviousSessionHistoryInfo::CreateValidatedPreviousEntry(
-            entry->Info(), ToMaybeRef(mActiveEntry.get()).map([](auto& aValue) {
-              return aValue.Info();
-            }),
-            navigationType);
+            entry, mActiveEntry, navigationType,
+            previousWindowGlobal ? previousWindowGlobal->DocumentPrincipal()
+                                 : nullptr);
 
     MOZ_LOG_FMT(
         gNavigationAPILog, LogLevel::Verbose, "Previous entry was {}.",
@@ -818,6 +820,14 @@ CanonicalBrowsingContext::ReplaceLoadingSessionHistoryEntryForLoad(
                     ToMaybeRef(result->mInfo.GetURI())
                         .map(std::mem_fn(&nsIURI::GetSpecOrDefault))
                         .valueOr("(null URI)."_ns));
+        WindowGlobalParent* previousWindowGlobal = GetCurrentWindowGlobal();
+        result->mPreviousEntry =
+            PreviousSessionHistoryInfo::CreateValidatedPreviousEntry(
+                loadingEntry, mActiveEntry,
+                NavigationUtils::NavigationTypeFromLoadType(
+                    result->mInfo.LoadType()),
+                previousWindowGlobal ? previousWindowGlobal->DocumentPrincipal()
+                                     : nullptr);
         GetContiguousEntriesForLoad(*result, loadingEntry);
       }
       return result;
@@ -826,13 +836,70 @@ CanonicalBrowsingContext::ReplaceLoadingSessionHistoryEntryForLoad(
   return nullptr;
 }
 
+UniquePtr<LoadingSessionHistoryInfo>
+CanonicalBrowsingContext::RetargetLoadingSessionHistoryEntry(
+    CanonicalBrowsingContext* aSource, const LoadingSessionHistoryInfo& aInfo,
+    nsIChannel* aChannel) {
+  MOZ_ASSERT(aSource);
+  MOZ_ASSERT(aSource != this);
+  MOZ_ASSERT(aChannel);
+  MOZ_ASSERT(!mActiveEntry);
+
+  RefPtr<SessionHistoryEntry> sourceEntry;
+  for (size_t i = 0; i < aSource->mLoadingEntries.Length(); ++i) {
+    if (aSource->mLoadingEntries[i].mLoadId == aInfo.mLoadId) {
+      sourceEntry = std::move(aSource->mLoadingEntries[i].mEntry);
+      aSource->mLoadingEntries.RemoveElementAt(i);
+      break;
+    }
+  }
+  SessionHistoryEntry::RemoveLoadId(aInfo.mLoadId);
+
+  SessionHistoryInfo newInfo(aChannel, aInfo.mInfo.LoadType(),
+                             aInfo.mInfo.GetPartitionedPrincipalToInherit(),
+                             aInfo.mInfo.GetPolicyContainer());
+
+  // A refresh can reuse the active entry of aSource, whose data belongs to the
+  // document left behind: only carry over what was given to this load.
+  if (sourceEntry && sourceEntry != aSource->mActiveEntry) {
+    nsCOMPtr<nsIInputStream> postData = aInfo.mInfo.GetPostData();
+    newInfo.SetPostData(postData);
+    newInfo.SetNavigationAPIState(aInfo.mInfo.GetNavigationAPIState());
+  }
+
+  if (nsCOMPtr<nsIHttpChannel> httpChannel = do_QueryInterface(aChannel);
+      httpChannel && nsDocShell::ShouldDiscardLayoutState(httpChannel)) {
+    newInfo.SetSaveLayoutStateFlag(false);
+  }
+
+  auto entry = MakeRefPtr<SessionHistoryEntry>(&newInfo);
+  entry->SetDocshellID(GetHistoryID());
+  entry->SetIsDynamicallyAdded(CreatedDynamically());
+  entry->SetForInitialLoad(true);
+
+  auto result = std::make_unique<LoadingSessionHistoryInfo>(entry);
+  mLoadingEntries.AppendElement(
+      LoadingSessionHistoryEntry{result->mLoadId, entry});
+
+  // The load replaces the initial about:blank of the new tab.
+  if (aInfo.mTriggeringNavigationType) {
+    result->mPreviousEntry = Some(PreviousSessionHistoryInfo{});
+    result->mTriggeringNavigationType = Some(NavigationType::Replace);
+    if (Navigation::IsAPIEnabled()) {
+      GetContiguousEntriesForLoad(*result, entry);
+    }
+  }
+  return result;
+}
+
 void CanonicalBrowsingContext::GetContiguousEntriesForLoad(
     LoadingSessionHistoryInfo& aLoadingInfo,
     const RefPtr<SessionHistoryEntry>& aEntry) {
   MOZ_DIAGNOSTIC_ASSERT(Navigation::IsAPIEnabled());
   nsCOMPtr<nsIURI> uri =
-      mActiveEntry ? mActiveEntry->GetURIOrInheritedForAboutBlank() : nullptr;
-  nsCOMPtr<nsIURI> targetURI = aEntry->GetURIOrInheritedForAboutBlank();
+      mActiveEntry ? mActiveEntry->GetURIOrInheritedForAboutBlankOrSrcdoc()
+                   : nullptr;
+  nsCOMPtr<nsIURI> targetURI = aEntry->GetURIOrInheritedForAboutBlankOrSrcdoc();
   bool sameOrigin =
       NS_SUCCEEDED(nsContentUtils::GetSecurityManager()->CheckSameOriginURI(
           targetURI, uri, false, false));
@@ -902,8 +969,8 @@ void CanonicalBrowsingContext::MaybeReuseNavigationKeyFromActiveEntry(
     return;
   }
 
-  nsCOMPtr<nsIURI> uri = mActiveEntry->GetURIOrInheritedForAboutBlank();
-  nsCOMPtr<nsIURI> targetURI = aEntry->GetURIOrInheritedForAboutBlank();
+  nsCOMPtr<nsIURI> uri = mActiveEntry->GetURIOrInheritedForAboutBlankOrSrcdoc();
+  nsCOMPtr<nsIURI> targetURI = aEntry->GetURIOrInheritedForAboutBlankOrSrcdoc();
   bool sameOrigin =
       NS_SUCCEEDED(nsContentUtils::GetSecurityManager()->CheckSameOriginURI(
           targetURI, uri, false, false));
@@ -1479,14 +1546,6 @@ void CanonicalBrowsingContext::NotifyOnHistoryReload(
   // the nsDocShell will create a load state based on its document.
 }
 
-// about:blank and about:srcdoc, with or without a query or fragment.
-static bool IsAboutBlankOrSrcdoc(nsIURI* aURI) {
-  nsAutoCString name;
-  return aURI->SchemeIs("about") &&
-         NS_SUCCEEDED(NS_GetAboutModuleName(aURI, name)) &&
-         (name.EqualsLiteral("blank") || name.EqualsLiteral("srcdoc"));
-}
-
 // Returns aPrincipal if it is a content principal, its precursor if it is a
 // null principal, and nullptr otherwise.
 static already_AddRefed<nsIPrincipal> GetPrincipalOrPrecursor(
@@ -1507,7 +1566,7 @@ static already_AddRefed<nsIPrincipal> GetPrincipalOrPrecursor(
 static bool ReloadWouldInheritDocumentPrincipal(
     WindowGlobalParent* aWgp, const SessionHistoryInfo* aInfo) {
   nsIURI* uri = aInfo->GetURI();
-  if (!IsAboutBlankOrSrcdoc(uri) && !uri->SchemeIs("data")) {
+  if (!NS_IsAboutBlankOrSrcdoc(uri) && !uri->SchemeIs("data")) {
     return true;
   }
 
@@ -1730,7 +1789,7 @@ void CanonicalBrowsingContext::ReplaceActiveSessionHistoryEntry(
   // interaction state does not get updated. So we instead propagate state from
   // the previous canonical entry. See bug 1917369.
   const bool hasUserInteraction = mActiveEntry->GetHasUserInteraction();
-  mActiveEntry->SetInfo(aInfo);
+  mActiveEntry->ReplaceInfo(aInfo);
   mActiveEntry->SetHasUserInteraction(hasUserInteraction);
   // Notify children of the update
   nsSHistory* shistory = static_cast<nsSHistory*>(GetSessionHistory());
@@ -3177,7 +3236,8 @@ void CanonicalBrowsingContext::DeactivateDocuments(
 
 void CanonicalBrowsingContext::ReactivateDocuments(
     SessionHistoryEntry* aEntry,
-    SessionHistoryEntry* aPreviousEntryForActivation) {
+    SessionHistoryEntry* aPreviousEntryForActivation,
+    nsIPrincipal* aPreviousDocumentPrincipal) {
   nsTArray<NavigationReactivationData> reactivationData;
 
   if (Navigation::IsAPIEnabled()) {
@@ -3204,11 +3264,8 @@ void CanonicalBrowsingContext::ReactivateDocuments(
 
   Maybe previousEntryForActivation =
       PreviousSessionHistoryInfo::CreateValidatedPreviousEntry(
-          mActiveEntry->Info(),
-          ToMaybeRef(aPreviousEntryForActivation).map([](auto& aValue) {
-            return aValue.Info();
-          }),
-          Some(NavigationType::Traverse));
+          mActiveEntry, aPreviousEntryForActivation,
+          Some(NavigationType::Traverse), aPreviousDocumentPrincipal);
   if (IsInProcess()) {
     BrowsingContext::ReactivateDocuments(reactivationData,
                                          previousEntryForActivation);

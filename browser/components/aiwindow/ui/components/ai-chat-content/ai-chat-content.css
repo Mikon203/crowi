@@ -230,6 +230,7 @@
 }
 
 .chat-bubble-assistant {
+  overflow-wrap: break-word;
   width: 100%;
 
   .chat-bubble-inner {
@@ -269,6 +270,10 @@ moz-button.jump-to-bottom-button {
     --button-text-color-ghost: light-dark(var(--color-gray-70), var(--color-white));
     --button-background-color-ghost-hover: light-dark(var(--color-violet-0), var(--color-gray-70));
   }
+}
+
+ai-action-confirmation {
+  --ai-action-confirmation-icon-image: url("chrome://browser/skin/closed-tabs.svg");
 }
 
 /* TODO - move these styles into a component https://bugzilla.mozilla.org/show_bug.cgi?id=2046155 */

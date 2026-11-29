@@ -688,8 +688,8 @@ class CompileFlags(TargetCompileFlags):
                 ("CFLAGS", "CXXFLAGS", "CXX_LDFLAGS", "C_LDFLAGS"),
             ),
             (
-                "CLANG_PLUGIN",
-                context.config.substs.get("CLANG_PLUGIN_FLAGS"),
+                "COMPILER_PLUGIN",
+                context.config.substs.get("COMPILER_PLUGIN_FLAGS"),
                 ("CFLAGS", "CXXFLAGS", "CXX_LDFLAGS", "C_LDFLAGS"),
             ),
             (
@@ -724,11 +724,6 @@ class CompileFlags(TargetCompileFlags):
             (
                 "COVERAGE",
                 context.config.substs.get("COVERAGE_CFLAGS"),
-                ("CXXFLAGS", "CFLAGS"),
-            ),
-            (
-                "PASS_MANAGER",
-                context.config.substs.get("MOZ_PASS_MANAGER_FLAGS"),
                 ("CXXFLAGS", "CFLAGS"),
             ),
             (
@@ -793,8 +788,8 @@ class WasmFlags(TargetCompileFlags):
             ),
             ("DEBUG", self._debug_flags(), ("WASM_CFLAGS", "WASM_CXXFLAGS")),
             (
-                "CLANG_PLUGIN",
-                context.config.substs.get("CLANG_PLUGIN_FLAGS"),
+                "COMPILER_PLUGIN",
+                context.config.substs.get("COMPILER_PLUGIN_FLAGS"),
                 ("WASM_CFLAGS", "WASM_CXXFLAGS"),
             ),
             ("OPTIMIZE", self._optimize_flags(), ("WASM_CFLAGS", "WASM_CXXFLAGS")),
@@ -815,16 +810,12 @@ class WasmFlags(TargetCompileFlags):
             ("MOZBUILD_WASM_CFLAGS", None, ("WASM_CFLAGS",)),
             ("MOZBUILD_WASM_CXXFLAGS", None, ("WASM_CXXFLAGS",)),
             (
-                "NEWPM",
-                context.config.substs.get("MOZ_NEW_PASS_MANAGER_FLAGS"),
-                ("WASM_CFLAGS", "WASM_CXXFLAGS"),
-            ),
-            (
                 "FILE_PREFIX_MAP",
                 context.config.substs.get("MOZ_FILE_PREFIX_MAP_FLAGS"),
                 ("WASM_CFLAGS", "WASM_CXXFLAGS"),
             ),
             ("STL", context.config.substs.get("STL_FLAGS"), ("WASM_CXXFLAGS",)),
+            ("LINK", self._link_flags(), ("WASM_LDFLAGS",)),
         )
 
         TargetCompileFlags.__init__(self, context)
@@ -834,6 +825,17 @@ class WasmFlags(TargetCompileFlags):
         if substs.get("MOZ_DEBUG") or substs.get("MOZ_DEBUG_SYMBOLS"):
             return ["-g"]
         return []
+
+    def _link_flags(self):
+        optimize = self._context.config.substs.get("MOZ_OPTIMIZE")
+        return [
+            "-Wl,--export-all",
+            "-Wl,--stack-first",
+            f"-Wl,-z,stack-size={262144 if optimize else 1048576}",
+            "-Wl,--no-entry",
+            "-Wl,--import-memory",
+            "-Wl,--import-table",
+        ]
 
     def _optimize_flags(self):
         if not self._context.config.substs.get("MOZ_OPTIMIZE"):
@@ -1888,6 +1890,14 @@ VARIABLES = {
         bool,
         bool,
         """Whether the current binary requires a console.
+        """,
+    ),
+    "WIN32_WIDE_ENTRY": (
+        bool,
+        bool,
+        """Whether the programs in this directory enter through `wmain` or
+        `wWinMain`. mingw links them with `-municode` so that its startup code
+        calls the wide entry point.
         """,
     ),
     "MOZ_SRC_FILES": (
@@ -2973,6 +2983,16 @@ VARIABLES = {
            at link time (sectcreate inputs, response files, version
            scripts) so backends can declare them as prerequisites of the
            link target.
+        """,
+    ),
+    "IS_COMPILER_PLUGIN": (
+        bool,
+        bool,
+        """Whether the host shared library of this directory is a compiler
+           plugin.
+
+           Compiles with flags in the ``COMPILER_PLUGIN`` category of
+           ``COMPILE_FLAGS`` or ``WASM_FLAGS`` are ordered after the library.
         """,
     ),
     "EXTRA_DSO_LDOPTS": (

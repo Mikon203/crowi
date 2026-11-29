@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import mozilla.components.compose.base.badge.StatusBadge
 import org.mozilla.fenix.R
 import org.mozilla.fenix.home.sports.MatchStatus
+import org.mozilla.fenix.home.sports.isLive
 import org.mozilla.fenix.theme.FirefoxTheme
 
 private const val LIVE_BADGE_CONTAINER_ALPHA = 0.1f
@@ -67,33 +68,26 @@ internal fun MatchStatusBadge(
     }
 }
 
-/** True when the match is currently being played (regulation, extra time or penalty shootout). */
-internal fun MatchStatus.isLive(): Boolean =
-    when (this) {
-        is MatchStatus.Live,
-        is MatchStatus.Penalties -> true
-
-        else -> false
-    }
-
-/** Returns the label for a delayed, suspended or postponed match, or null for any other status. */
+/** Returns the label for a delayed, suspended, postponed or canceled match, or null for any other status. */
 @Composable
 internal fun MatchStatus.interruptedStatusText(): String? =
     when (this) {
         MatchStatus.Delayed -> stringResource(R.string.wrex_widget_match_delayed)
         MatchStatus.Suspended -> stringResource(R.string.wrex_widget_match_suspended)
         MatchStatus.Postponed -> stringResource(R.string.wrex_widget_match_postponed)
+        MatchStatus.Canceled -> stringResource(R.string.wrex_widget_match_canceled)
         else -> null
     }
 
 private class MatchStatusBadgePreviewProvider : PreviewParameterProvider<MatchStatus> {
     override val values =
         sequenceOf(
-            MatchStatus.Live(period = "1", clock = "29"),
+            MatchStatus.Live(clock = "29"),
             MatchStatus.Penalties(homePenalty = 3, awayPenalty = 2),
             MatchStatus.Delayed,
             MatchStatus.Suspended,
             MatchStatus.Postponed,
+            MatchStatus.Canceled,
         )
 }
 

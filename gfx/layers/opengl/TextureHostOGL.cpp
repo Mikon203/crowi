@@ -9,8 +9,10 @@
 #include "GLReadTexImageHelper.h"
 #include "GLUploadHelpers.h"
 #include "GeckoProfiler.h"
-#include "GfxTexturesReporter.h"   // for GfxTexturesReporter
-#include "gfx2DGlue.h"             // for ContentForFormat, etc
+#include "GfxTexturesReporter.h"  // for GfxTexturesReporter
+#include "gfx2DGlue.h"            // for ContentForFormat, etc
+#include "mozilla/ScopeExit.h"
+#include "mozilla/UniquePtrExtensions.h"
 #include "mozilla/gfx/2D.h"        // for DataSourceSurface
 #include "mozilla/gfx/BaseSize.h"  // for BaseSize
 #include "mozilla/gfx/Logging.h"   // for gfxCriticalError
@@ -28,6 +30,7 @@
 #ifdef MOZ_WIDGET_ANDROID
 #  include "mozilla/layers/AndroidHardwareBuffer.h"
 #  include "mozilla/layers/AndroidImageConsumer.h"
+#  include "mozilla/layers/AndroidImageReader.h"
 #  include "mozilla/webrender/RenderAndroidHardwareBufferTextureHost.h"
 #  include "mozilla/webrender/RenderAndroidImageReaderImageTextureHost.h"
 #  include "mozilla/webrender/RenderAndroidSurfaceTextureHost.h"
@@ -564,11 +567,10 @@ SurfaceDescriptor SurfaceTextureHost::GetSurfaceDescriptor() {
 AndroidHardwareBufferTextureSource::AndroidHardwareBufferTextureSource(
     TextureSourceProvider* aProvider,
     AndroidHardwareBuffer* aAndroidHardwareBuffer, gfx::SurfaceFormat aFormat,
-    GLenum aTarget, GLenum aWrapMode, gfx::IntSize aSize)
+    GLenum aWrapMode, gfx::IntSize aSize)
     : mGL(aProvider->GetGLContext()),
       mAndroidHardwareBuffer(aAndroidHardwareBuffer),
       mFormat(aFormat),
-      mTextureTarget(aTarget),
       mWrapMode(aWrapMode),
       mSize(aSize),
       mEGLImage(EGL_NO_IMAGE),
@@ -589,23 +591,55 @@ bool AndroidHardwareBufferTextureSource::EnsureEGLImage() {
     const auto& gle = gl::GLContextEGL::Cast(mGL);
     const auto& egl = gle->mEgl;
 
-    // eglCreateSyncKHR takes ownership of the fd even on failure.
-    // Release it here to avoid closing the fd again.
-    const EGLint attribs[] = {LOCAL_EGL_SYNC_NATIVE_FENCE_FD_ANDROID,
-                              fenceFd.release(), LOCAL_EGL_NONE};
+    // Like Chromium's AndroidImageBacking::BeginRead() and
+    // ImageReaderGLOwner::ScopedCurrentImageRef::GetReadyFence(), give EGL a
+    // duplicate FD while retaining the original fence. Restore it on failure
+    // so a subsequent bind or readback still waits for the producer.
+    auto restoreAcquireFence = MakeScopeExit(
+        [&] { mAndroidHardwareBuffer->SetAcquireFence(std::move(fenceFd)); });
+    UniqueFileHandle importFd = DuplicateFileHandle(fenceFd);
+    if (!importFd) {
+      gfxCriticalNoteOnce
+          << "AHB compositor: failed to duplicate acquire fence FD";
+      DeleteTextureHandle();
+      DestroyEGLImage();
+      return false;
+    }
 
+    // EGL takes ownership of the duplicate, including on creation failure.
+    const EGLint attribs[] = {LOCAL_EGL_SYNC_NATIVE_FENCE_FD_ANDROID,
+                              importFd.release(), LOCAL_EGL_NONE};
     EGLSync sync =
         egl->fCreateSyncKHR(LOCAL_EGL_SYNC_NATIVE_FENCE_ANDROID, attribs);
-    if (sync) {
-      if (egl->IsExtensionSupported(gl::EGLExtension::KHR_wait_sync)) {
-        egl->fWaitSync(sync, 0);
-      } else {
-        egl->fClientWaitSync(sync, 0, LOCAL_EGL_FOREVER);
-      }
-      egl->fDestroySync(sync);
-    } else {
-      gfxCriticalNote << "Failed to create EGLSync from acquire fence fd";
+    if (!sync) {
+      const EGLint eglError = egl->mLib->fGetError();
+      gfxCriticalNoteOnce
+          << "AHB compositor: failed to import acquire fence, EGL error: "
+          << eglError;
+      DeleteTextureHandle();
+      DestroyEGLImage();
+      return false;
     }
+    bool waitSucceeded;
+    if (egl->IsExtensionSupported(gl::EGLExtension::KHR_wait_sync)) {
+      // Queue a GPU-side wait without blocking the CPU.
+      waitSucceeded = egl->fWaitSync(sync, 0) == LOCAL_EGL_TRUE;
+    } else {
+      // Without server-side wait support, block the CPU until the fence
+      // signals.
+      waitSucceeded = egl->fClientWaitSync(sync, 0, LOCAL_EGL_FOREVER) ==
+                      LOCAL_EGL_CONDITION_SATISFIED;
+    }
+    egl->fDestroySync(sync);
+    if (!waitSucceeded) {
+      gfxCriticalNoteOnce << "AHB compositor: acquire fence wait failed";
+      DeleteTextureHandle();
+      DestroyEGLImage();
+      return false;
+    }
+
+    // A successful wait no longer needs the original FD for retry.
+    restoreAcquireFence.release();
   }
 
   if (mTextureHandle) {
@@ -630,16 +664,28 @@ bool AndroidHardwareBufferTextureSource::EnsureEGLImage() {
     mEGLImage = egl->fCreateImage(
         EGL_NO_CONTEXT, LOCAL_EGL_NATIVE_BUFFER_ANDROID, clientBuffer, attrs);
   }
-  MOZ_ASSERT(mEGLImage);
+  if (!mEGLImage) {
+    gfxCriticalNoteOnce << "AHB compositor: failed to create EGLImage";
+    return false;
+  }
+
+  gl::GLContext::LocalErrorScope errorScope(*mGL);
 
   mGL->fGenTextures(1, &mTextureHandle);
-  mGL->fBindTexture(LOCAL_GL_TEXTURE_EXTERNAL, mTextureHandle);
-  mGL->fTexParameteri(LOCAL_GL_TEXTURE_EXTERNAL, LOCAL_GL_TEXTURE_WRAP_T,
+  mGL->fBindTexture(LOCAL_GL_TEXTURE_2D, mTextureHandle);
+  mGL->fTexParameteri(LOCAL_GL_TEXTURE_2D, LOCAL_GL_TEXTURE_WRAP_T,
                       LOCAL_GL_CLAMP_TO_EDGE);
-  mGL->fTexParameteri(LOCAL_GL_TEXTURE_EXTERNAL, LOCAL_GL_TEXTURE_WRAP_S,
+  mGL->fTexParameteri(LOCAL_GL_TEXTURE_2D, LOCAL_GL_TEXTURE_WRAP_S,
                       LOCAL_GL_CLAMP_TO_EDGE);
-  mGL->fEGLImageTargetTexture2D(LOCAL_GL_TEXTURE_EXTERNAL, mEGLImage);
-
+  mGL->fEGLImageTargetTexture2D(LOCAL_GL_TEXTURE_2D, mEGLImage);
+  const GLenum error = errorScope.GetError();
+  if (!mTextureHandle || error != LOCAL_GL_NO_ERROR) {
+    gfxCriticalNoteOnce << "AHB compositor: failed to bind EGLImage, GL error: "
+                        << error;
+    DeleteTextureHandle();
+    DestroyEGLImage();
+    return false;
+  }
   return true;
 }
 
@@ -672,14 +718,14 @@ void AndroidHardwareBufferTextureSource::BindTexture(
     return;
   }
 
+  gl->fActiveTexture(aTextureUnit);
   if (!EnsureEGLImage()) {
     return;
   }
 
-  gl->fActiveTexture(aTextureUnit);
-  gl->fBindTexture(mTextureTarget, mTextureHandle);
+  gl->fBindTexture(LOCAL_GL_TEXTURE_2D, mTextureHandle);
 
-  ApplySamplingFilterToBoundTexture(gl, aSamplingFilter, mTextureTarget);
+  ApplySamplingFilterToBoundTexture(gl, aSamplingFilter, LOCAL_GL_TEXTURE_2D);
 }
 
 bool AndroidHardwareBufferTextureSource::IsValid() const { return !!gl(); }
@@ -775,15 +821,18 @@ void AndroidHardwareBufferTextureHost::PushResourceUpdates(
                     ? &wr::TransactionBuilder::AddExternalImage
                     : &wr::TransactionBuilder::UpdateExternalImage;
 
-  // Prefer TextureExternal unless the backend requires TextureRect.
-  TextureHost::NativeTexturePolicy policy =
-      TextureHost::BackendNativeTexturePolicy(
-          aResources.GetCapabilities().mBackendType, GetSize());
-  auto imageType = policy == TextureHost::NativeTexturePolicy::REQUIRE
-                       ? wr::ExternalImageType::TextureHandle(
-                             wr::ImageBufferKind::TextureRect)
-                       : wr::ExternalImageType::TextureHandle(
-                             wr::ImageBufferKind::TextureExternal);
+  const auto policy = BackendNativeTexturePolicy(
+      aResources.GetCapabilities().mBackendType, GetSize());
+  auto imageType =
+      wr::ExternalImageType::TextureHandle(wr::ImageBufferKind::Texture2D);
+  if (policy == NativeTexturePolicy::REQUIRE) {
+    // SWGL uses a rectangle texture for the pixels mapped by MapPlane().
+    imageType =
+        wr::ExternalImageType::TextureHandle(wr::ImageBufferKind::TextureRect);
+  } else if (policy == NativeTexturePolicy::FORBID) {
+    // LockSWGL returns the mapped pixels as raw data.
+    imageType = wr::ExternalImageType::Buffer();
+  }
 
   switch (GetFormat()) {
     case gfx::SurfaceFormat::R8G8B8X8:
@@ -885,6 +934,42 @@ void AndroidImageReaderImageTextureSource::DeallocateDeviceData() {
 }
 
 ////////////////////////////////////////////////////////////////////////
+
+already_AddRefed<gfx::SourceSurface> GetAndroidImageReaderSurfaceForCanvas(
+    TextureHost* aTextureHost) {
+  const auto desc = aTextureHost->GetSurfaceDescriptor();
+  if (desc.type() != SurfaceDescriptor::TAndroidImageReaderImageDescriptor) {
+    return nullptr;
+  }
+  const auto& sd = desc.get_AndroidImageReaderImageDescriptor();
+  if (!gfx::Factory::AllowedSurfaceSize(sd.size())) {
+    return nullptr;
+  }
+  auto map = GpuProcessAndroidImageReaderMap::Get();
+  RefPtr<AndroidImageReader> reader =
+      map ? map->GetImageReader(sd.imageReaderId()) : nullptr;
+  RefPtr<AndroidImageWrapper> image =
+      reader ? reader->AcquireImageForCanvas(sd.frameId()) : nullptr;
+  if (!image || !gfx::Factory::AllowedSurfaceSize(image->mSize)) {
+    return nullptr;
+  }
+  // Use the retained image's format, including when it supplies a fallback.
+  gfx::SurfaceFormat format;
+  switch (image->mFormat) {
+    case gfx::SurfaceFormat::R8G8B8A8:
+      format = gfx::SurfaceFormat::B8G8R8A8;
+      break;
+    case gfx::SurfaceFormat::R8G8B8X8:
+      format = gfx::SurfaceFormat::B8G8R8X8;
+      break;
+    default:
+      return nullptr;
+  }
+  // Snapshot the retained image once on the GPU process's readback context.
+  // The returned CPU pixels remain stable when the reader advances. Apply the
+  // acquired crop at the descriptor's size to preserve recorded coordinates.
+  return image->GetAsSurface(sd.size(), format);
+}
 
 AndroidImageReaderImageTextureHost::AndroidImageReaderImageTextureHost(
     TextureFlags aFlags, const AndroidImageReaderImageDescriptor& aDescriptor)

@@ -161,7 +161,7 @@ static const char* kObservedPrefs[] = {
     "intl.accept_languages",  // hmmmm...
     "browser.display.use_document_fonts.icon_font_allowlist",
     "gfx.font_rendering.fontations.enabled",
-    nullptr};
+};
 
 static const char kFontSystemWhitelistPref[] = "font.system.whitelist";
 
@@ -941,7 +941,7 @@ bool gfxPlatformFontList::InitOtherFamilyNames(
 
   if (SharedFontList() && !XRE_IsParentProcess()) {
     if (NS_IsMainThread()) {
-      bool initialized;
+      bool initialized = false;
       dom::ContentChild::GetSingleton()->SendInitOtherFamilyNames(
           GetGeneration(), aDeferOtherFamilyNamesLoading, &initialized);
       mOtherFamilyNamesInitialized.compareExchange(false, initialized);
@@ -3168,33 +3168,31 @@ void gfxPlatformFontList::CancelInitOtherFamilyNamesTask() {
 }
 
 void gfxPlatformFontList::ShareFontListShmBlockToProcess(
-    uint32_t aGeneration, uint32_t aIndex, base::ProcessId aPid,
+    uint32_t aGeneration, uint32_t aIndex,
     mozilla::ipc::ReadOnlySharedMemoryHandle* aOut) {
   auto list = SharedFontList();
   if (!list) {
     return;
   }
   if (!aGeneration || GetGeneration() == aGeneration) {
-    list->ShareShmBlockToProcess(aIndex, aPid, aOut);
+    list->ShareShmBlockToProcess(aIndex, aOut);
   } else {
     *aOut = nullptr;
   }
 }
 
 void gfxPlatformFontList::ShareFontListToProcess(
-    nsTArray<mozilla::ipc::ReadOnlySharedMemoryHandle>* aBlocks,
-    base::ProcessId aPid) {
+    nsTArray<mozilla::ipc::ReadOnlySharedMemoryHandle>* aBlocks) {
   auto list = SharedFontList();
   if (list) {
-    list->ShareBlocksToProcess(aBlocks, aPid);
+    list->ShareBlocksToProcess(aBlocks);
   }
 }
 
 mozilla::ipc::ReadOnlySharedMemoryHandle
-gfxPlatformFontList::ShareShmBlockToProcess(uint32_t aIndex,
-                                            base::ProcessId aPid) {
+gfxPlatformFontList::ShareShmBlockToProcess(uint32_t aIndex) {
   MOZ_RELEASE_ASSERT(SharedFontList());
-  return SharedFontList()->ShareBlockToProcess(aIndex, aPid);
+  return SharedFontList()->ShareBlockToProcess(aIndex);
 }
 
 void gfxPlatformFontList::ShmBlockAdded(

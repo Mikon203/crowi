@@ -183,10 +183,7 @@ constexpr size_t kNumSimulcastStreams = 3;
 constexpr char kUnsupportedExtensionName[] =
     "urn:ietf:params:rtp-hdrext:unsupported";
 
-void VerifyCodecHasDefaultFeedbackParams(const Codec& codec,
-                                         bool lntf_expected) {
-  EXPECT_EQ(lntf_expected, codec.HasFeedbackParam(FeedbackParam(
-                               kRtcpFbParamLntf, kParamValueEmpty)));
+void VerifyCodecHasDefaultFeedbackParams(const Codec& codec) {
   EXPECT_TRUE(codec.HasFeedbackParam(
       FeedbackParam(kRtcpFbParamNack, kParamValueEmpty)));
   EXPECT_TRUE(codec.HasFeedbackParam(
@@ -849,9 +846,9 @@ TEST_F(WebRtcVideoEngineTest, EncoderSwitchRequestCallback) {
   auto callback =
       [&callback_called, call = call_.get(), main_thread = Thread::Current()](
           VideoMediaSendChannelInterface::EncoderSwitchRequestAction action) {
-        call->worker_thread()->PostTask([action = std::move(action),
-                                         main_thread,
-                                         &callback_called]() mutable {
+        call->network_thread()->PostTask([action = std::move(action),
+                                          main_thread,
+                                          &callback_called]() mutable {
           std::move(action)();
           main_thread->PostTask([&callback_called] { callback_called = true; });
         });
@@ -1528,8 +1525,7 @@ TEST(WebRtcVideoEngineNewVideoCodecFactoryTest, Vp8) {
                                            &associated_payload_type));
   EXPECT_EQ(engine_codecs.at(0).id, associated_payload_type);
   // Verify default parameters has been added to the VP8 codec.
-  VerifyCodecHasDefaultFeedbackParams(engine_codecs.at(0),
-                                      /*lntf_expected=*/false);
+  VerifyCodecHasDefaultFeedbackParams(engine_codecs.at(0));
 
   // Mock encoder creation. `engine` take ownership of the encoder.
   const SdpVideoFormat format("VP8");
@@ -2792,24 +2788,54 @@ TEST_F(WebRtcVideoChannelBaseTest, RequestEncoderSwitchStrictPreference) {
   EXPECT_EQ("VP9", codec->name);
 }
 
-TEST_F(WebRtcVideoChannelBaseTest, SendCodecIsMovedToFrontInRtpParameters) {
+TEST_F(WebRtcVideoChannelBaseTest,
+       SendCodecOrderInRtpParametersUnchangedAfterEncoderSwitch) {
   VideoSenderParameters parameters;
   parameters.codecs.push_back(GetEngineCodec("VP9"));
   parameters.codecs.push_back(GetEngineCodec("VP8"));
   EXPECT_TRUE(send_channel_->SetSenderParameters(parameters));
 
-  auto send_codecs = send_channel_->GetRtpSendParameters(kSsrc).codecs;
-  ASSERT_EQ(send_codecs.size(), 2u);
-  EXPECT_THAT("VP9", send_codecs[0].name);
+  EXPECT_THAT(send_channel_->GetRtpSendParameters(kSsrc).codecs,
+              ElementsAre(Field(&RtpCodecParameters::name, "VP9"),
+                          Field(&RtpCodecParameters::name, "VP8")));
 
   // RequestEncoderSwitch will post a task to the worker thread (which is also
-  // the current thread), hence the ProcessMessages call.
+  // the current thread).
   SendImpl()->RequestEncoderSwitch(std::nullopt, true);
   time_controller_.AdvanceTime(kFrameDuration);
 
-  send_codecs = send_channel_->GetRtpSendParameters(kSsrc).codecs;
-  ASSERT_EQ(send_codecs.size(), 2u);
-  EXPECT_THAT("VP8", send_codecs[0].name);
+  std::optional<Codec> send_codec = send_channel_->GetSendCodec();
+  ASSERT_TRUE(send_codec.has_value());
+  EXPECT_EQ(send_codec->name, "VP8");
+  EXPECT_THAT(send_channel_->GetRtpSendParameters(kSsrc).codecs,
+              ElementsAre(Field(&RtpCodecParameters::name, "VP9"),
+                          Field(&RtpCodecParameters::name, "VP8")));
+}
+
+TEST_F(WebRtcVideoChannelBaseTest,
+       SetRtpSendParametersWithParametersFetchedBeforeEncoderSwitch) {
+  VideoSenderParameters parameters;
+  parameters.codecs.push_back(GetEngineCodec("VP9"));
+  parameters.codecs.push_back(GetEngineCodec("VP8"));
+  EXPECT_TRUE(send_channel_->SetSenderParameters(parameters));
+
+  RtpParameters rtp_parameters = send_channel_->GetRtpSendParameters(kSsrc);
+  ASSERT_EQ(rtp_parameters.encodings.size(), 1u);
+
+  // Switch active send codec from VP9 to VP8 after fetching RtpParameters.
+  SendImpl()->RequestEncoderSwitch(std::nullopt, true);
+  time_controller_.AdvanceTime(kFrameDuration);
+  std::optional<Codec> send_codec = send_channel_->GetSendCodec();
+  ASSERT_TRUE(send_codec.has_value());
+  EXPECT_EQ(send_codec->name, "VP8");
+
+  // Setting parameters fetched before the encoder switch must succeed because
+  // the negotiated codecs order in RtpParameters did not change.
+  rtp_parameters.encodings[0].max_bitrate_bps = 500000;
+  EXPECT_TRUE(send_channel_->SetRtpSendParameters(kSsrc, rtp_parameters).ok());
+  EXPECT_EQ(
+      send_channel_->GetRtpSendParameters(kSsrc).encodings[0].max_bitrate_bps,
+      500000);
 }
 
 TEST_F(WebRtcVideoChannelBaseTest,
@@ -3603,7 +3629,7 @@ TEST_F(WebRtcVideoChannelTest, RtcpIsCompoundByDefault) {
 
 TEST_F(WebRtcVideoChannelTest, NackIsEnabledByDefault) {
   AssignDefaultCodec();
-  VerifyCodecHasDefaultFeedbackParams(*default_codec_, false);
+  VerifyCodecHasDefaultFeedbackParams(*default_codec_);
 
   VideoSenderParameters parameters;
   parameters.codecs = engine_->LegacySendCodecs();
@@ -5689,6 +5715,16 @@ TEST_F(WebRtcVideoChannelTest, SetRecvCodecsRejectUnsupportedCodec) {
   VideoReceiverParameters parameters;
   parameters.codecs.push_back(GetEngineCodec("VP8"));
   parameters.codecs.push_back(CreateVideoCodec(101, "WTF3"));
+  EXPECT_FALSE(receive_channel_->SetReceiverParameters(parameters));
+}
+
+TEST_F(WebRtcVideoChannelTest, SetRecvCodecsRejectUnsupportedCodecParameters) {
+  VideoReceiverParameters parameters;
+  parameters.codecs.push_back(GetEngineCodec("VP8"));
+  // The decoder factory only supports VP9 profile 0.
+  Codec vp9 = GetEngineCodec("VP9");
+  vp9.params["profile-id"] = "2";
+  parameters.codecs.push_back(vp9);
   EXPECT_FALSE(receive_channel_->SetReceiverParameters(parameters));
 }
 
@@ -8635,6 +8671,66 @@ TEST_F(WebRtcVideoChannelTest,
   EXPECT_TRUE(send_channel_->SetVideoSend(last_ssrc_, nullptr, nullptr));
 }
 
+TEST_F(WebRtcVideoChannelTest, EncodingComplexityPropagatedToEncoder) {
+  FakeVideoSendStream* stream = SetUpSimulcast(true, /*with_rtx=*/false);
+
+  // Send a full size frame so all simulcast layers are used when reconfiguring.
+  FrameForwarder frame_forwarder;
+  VideoOptions options;
+  EXPECT_TRUE(
+      send_channel_->SetVideoSend(last_ssrc_, &options, &frame_forwarder));
+  send_channel_->SetSend(true);
+  frame_forwarder.IncomingCapturedFrame(frame_source_.GetFrame());
+
+  // Set encoding complexity.
+  RtpParameters parameters = send_channel_->GetRtpSendParameters(last_ssrc_);
+  ASSERT_EQ(parameters.encodings.size(), kNumSimulcastStreams);
+  parameters.encodings[0].encoding_complexity =
+      VideoCodecComplexity::kComplexityLow;
+  parameters.encodings[1].encoding_complexity = std::nullopt;
+  parameters.encodings[2].encoding_complexity =
+      VideoCodecComplexity::kComplexityMax;
+  EXPECT_TRUE(send_channel_->SetRtpSendParameters(last_ssrc_, parameters).ok());
+
+  // Verify that the new value is propagated down to the encoder.
+  EXPECT_EQ(stream->num_encoder_reconfigurations(), 2);
+  VideoEncoderConfig encoder_config = stream->GetEncoderConfig().Copy();
+  EXPECT_EQ(encoder_config.number_of_streams, kNumSimulcastStreams);
+  EXPECT_THAT(
+      encoder_config.simulcast_layers,
+      ElementsAre(Field(&VideoStream::encoding_complexity,
+                        VideoCodecComplexity::kComplexityLow),
+                  Field(&VideoStream::encoding_complexity, std::nullopt),
+                  Field(&VideoStream::encoding_complexity,
+                        VideoCodecComplexity::kComplexityMax)));
+
+  // FakeVideoSendStream calls CreateEncoderStreams, test that the vector of
+  // VideoStreams are created appropriately for the simulcast case.
+  EXPECT_THAT(
+      stream->GetVideoStreams(),
+      ElementsAre(Field(&VideoStream::encoding_complexity,
+                        VideoCodecComplexity::kComplexityLow),
+                  Field(&VideoStream::encoding_complexity, std::nullopt),
+                  Field(&VideoStream::encoding_complexity,
+                        VideoCodecComplexity::kComplexityMax)));
+
+  // GetParameters.
+  parameters = send_channel_->GetRtpSendParameters(last_ssrc_);
+  EXPECT_THAT(parameters.encodings,
+              ElementsAre(Field(&RtpEncodingParameters::encoding_complexity,
+                                VideoCodecComplexity::kComplexityLow),
+                          Field(&RtpEncodingParameters::encoding_complexity,
+                                std::nullopt),
+                          Field(&RtpEncodingParameters::encoding_complexity,
+                                VideoCodecComplexity::kComplexityMax)));
+
+  // No parameters changed, encoder should not be reconfigured.
+  EXPECT_TRUE(send_channel_->SetRtpSendParameters(last_ssrc_, parameters).ok());
+  EXPECT_EQ(stream->num_encoder_reconfigurations(), 2);
+
+  EXPECT_TRUE(send_channel_->SetVideoSend(last_ssrc_, nullptr, nullptr));
+}
+
 TEST_F(WebRtcVideoChannelTest, FallbackForUnsetOrUnsupportedScalabilityMode) {
   const absl::InlinedVector<ScalabilityMode, kScalabilityModeCount>
       kSupportedModes = {ScalabilityMode::kL1T1, ScalabilityMode::kL1T2,
@@ -9748,6 +9844,28 @@ TEST_F(WebRtcVideoChannelTest, SetAndGetRtpSendParameters) {
 
   // ... And this shouldn't change the params returned by GetRtpSendParameters.
   EXPECT_EQ(initial_params, send_channel_->GetRtpSendParameters(last_ssrc_));
+}
+
+TEST_F(WebRtcVideoChannelTest, SetRtpSendParametersRejectsUnsupportedCodec) {
+  AddSendStream();
+  VideoSenderParameters parameters;
+  parameters.codecs.push_back(GetEngineCodec("VP8"));
+  ASSERT_TRUE(send_channel_->SetSenderParameters(parameters));
+
+  RtpParameters rtp_parameters =
+      send_channel_->GetRtpSendParameters(last_ssrc_);
+  ASSERT_EQ(1u, rtp_parameters.encodings.size());
+  RtpCodec vp9_rtp_codec;
+  vp9_rtp_codec.name = "VP9";
+  vp9_rtp_codec.kind = MediaType::VIDEO;
+  vp9_rtp_codec.clock_rate = 90000;
+  rtp_parameters.encodings[0].codec = vp9_rtp_codec;
+
+  RTCError error =
+      send_channel_->SetRtpSendParameters(last_ssrc_, rtp_parameters);
+  EXPECT_EQ(RTCErrorType::INVALID_MODIFICATION, error.type());
+  EXPECT_STREQ("Attempted to use an unsupported codec VP9 for encodings[0].",
+               error.message());
 }
 
 // Test that GetRtpReceiverParameters returns the currently configured codecs.

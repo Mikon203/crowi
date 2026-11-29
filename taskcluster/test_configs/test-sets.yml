@@ -123,6 +123,7 @@ browsertime:
     - browsertime-throttled
     - browsertime-pageload-benchmark
     - browsertime-nav-bench
+    - browsertime-nav-bench-a11y
     - browsertime-indexeddb
     - browsertime-video-playback-latency
     - browsertime-network-bench
@@ -406,22 +407,6 @@ mingwclang-tests-debug:
     - telemetry-tests-client
     - reftest
 
-# The following is the same as the above block, minus reftests.
-# Reftests were disabled due to frequent hangs; see bug 1642719
-# for re-enabling.
-mingwclang-win32-tests-debug:
-    - cppunittest
-    - firefox-ui-functional
-    - mochitest-a11y
-    - mochitest-chrome-gpu
-    - mochitest-plain-gpu
-    - mochitest-webgl1-core
-    - mochitest-webgl1-ext
-    - mochitest-webgl2-core
-    - mochitest-webgl2-ext
-    # - reftest - disabled, see bug 1642719
-    - telemetry-tests-client
-
 mingwclang-tests-opt:
     - cppunittest
     - mochitest-chrome-gpu
@@ -565,6 +550,7 @@ macosx1500-aarch64-vms-tests:
 
 macosx1470-64-tests:
     - cppunittest
+    - mochitest-speech-recognition
 
 macosx1015-64-qr-tests:
     - crashtest
@@ -660,6 +646,7 @@ android-hw-browsertime:
     - browsertime-tp6m
     - browsertime-tp6m-essential
     - browsertime-nav-bench-m
+    - browsertime-nav-bench-m-a11y
     - browsertime-tp6m-webextensions
     - browsertime-tp6m-live
     - browsertime-benchmark-speedometer2-mobile
@@ -689,9 +676,14 @@ android-em-arm64-benchmark-tests:
     - browsertime-benchmark-jetstream3
     - browsertime-youtube-playback-mobile
     - browsertime-nav-bench-m
+    - browsertime-nav-bench-m-a11y
+    - browsertime-tp6m-essential
 
 android-hw-speedometer3-nightlyasrelease:
     - browsertime-benchmark-speedometer3-mobile
+
+android-hw-speedometer3-a11y:
+    - browsertime-benchmark-speedometer3-a11y-mobile
 
 android-hw-nav-bench-nightlyasrelease:
     - browsertime-nav-bench-m

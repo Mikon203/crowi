@@ -1319,11 +1319,13 @@ class UnscaledFont : public SupportsThreadSafeWeakPtr<UnscaledFont> {
 
   static uint32_t DeletionCounter() { return sDeletionCounter; }
 
-  typedef void (*FontFileDataOutput)(const uint8_t* aData, uint32_t aLength,
+  // The output callbacks return whether they consumed the data successfully,
+  // and the getters below return false if they did not.
+  typedef bool (*FontFileDataOutput)(const uint8_t* aData, uint32_t aLength,
                                      uint32_t aIndex, void* aBaton);
-  typedef void (*FontInstanceDataOutput)(const uint8_t* aData, uint32_t aLength,
+  typedef bool (*FontInstanceDataOutput)(const uint8_t* aData, uint32_t aLength,
                                          void* aBaton);
-  typedef void (*FontDescriptorOutput)(const uint8_t* aData, uint32_t aLength,
+  typedef bool (*FontDescriptorOutput)(const uint8_t* aData, uint32_t aLength,
                                        uint32_t aIndex, void* aBaton);
 
   virtual bool GetFontFileData(FontFileDataOutput, void*) { return false; }
@@ -1389,7 +1391,7 @@ class ScaledFont : public SupportsThreadSafeWeakPtr<ScaledFont> {
                                    PathBuilder* aBuilder,
                                    const Matrix* aTransformHint = nullptr) = 0;
 
-  typedef void (*FontInstanceDataOutput)(const uint8_t* aData, uint32_t aLength,
+  typedef bool (*FontInstanceDataOutput)(const uint8_t* aData, uint32_t aLength,
                                          const wr::FontVariation* aVariations,
                                          uint32_t aNumVariations, void* aBaton);
 
@@ -1988,9 +1990,7 @@ class DrawTarget : public external::AtomicRefCounted<DrawTarget> {
    */
   virtual already_AddRefed<DrawTarget> CreateSimilarDrawTargetForFilter(
       const IntSize& aSize, SurfaceFormat aFormat, FilterNode* aFilter,
-      FilterNode* aSource, const Rect& aSourceRect, const Point& aDestPoint) {
-    return CreateSimilarDrawTarget(aSize, aFormat);
-  }
+      FilterNode* aSource, const Rect& aSourceRect, const Point& aDestPoint);
 
   /**
    * Returns false if CreateSimilarDrawTarget would return null with the same
@@ -2324,6 +2324,16 @@ class GFX2D_API Factory {
   static already_AddRefed<NativeFontResource> CreateNativeFontResource(
       const uint8_t* aData, uint32_t aSize, FontType aFontType,
       void* aFontContext = nullptr);
+
+  /**
+   * Validates the name of a font descriptor and returns the resulting
+   * overridden name and index, if applicable.
+   */
+  static bool ValidateUnscaledFontDescriptor(FontType aType,
+                                             const uint8_t* aName,
+                                             size_t aNameLength,
+                                             std::string& aResultName,
+                                             uint32_t& aIndex);
 
   /**
    * This creates an unscaled font of the given type based on font descriptor

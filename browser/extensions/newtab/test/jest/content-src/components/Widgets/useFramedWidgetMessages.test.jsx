@@ -16,6 +16,7 @@ const WIDGET = {
   id: "travel",
   telemetryName: "travel",
   validSizes: ["medium", "large"],
+  frameVariants: ["lagoon"],
 };
 
 let iframe;
@@ -48,6 +49,8 @@ function message(type, payload = {}, extra = {}) {
 }
 
 const action = (name, payload) => message("action", payload, { message: name });
+const userEvent = payload =>
+  message("telemetry", payload, { message: "user_event" });
 
 describe("useFramedWidgetMessages", () => {
   function renderMessages() {
@@ -67,9 +70,17 @@ describe("useFramedWidgetMessages", () => {
     const onMessage = renderMessages();
     post(action("explore_travel", { a: 1 }));
     post(message("widget_ready", { protocol: 1 }));
+    post(userEvent({ user_action: "search_open", action_value: "beach" }));
+    post(userEvent({ user_action: "route_swap" }));
     expect(onMessage.mock.calls).toEqual([
       ["action", "explore_travel", { a: 1 }],
       ["widget_ready", undefined, { protocol: 1 }],
+      [
+        "telemetry",
+        "user_event",
+        { user_action: "search_open", action_value: "beach" },
+      ],
+      ["telemetry", "user_event", { user_action: "route_swap" }],
     ]);
   });
 
@@ -85,6 +96,15 @@ describe("useFramedWidgetMessages", () => {
     post(message("widget_error", { reason: "Oops", terminal: true }));
     post(message("widget_error", { terminal: true }));
     post(message("action"));
+    post(message("telemetry", { user_action: "x" }, { message: "impression" }));
+    post(
+      message("telemetry", { user_action: "x" }, { message: "constructor" })
+    );
+    post(message("telemetry", { user_action: "x" }));
+    post(userEvent({ user_action: "search_open", extra: true }));
+    post(userEvent({ user_action: "Search Open" }));
+    post(userEvent({ user_action: "search_open", action_value: "Beach" }));
+    post(userEvent({ action_value: "beach" }));
     expect(onMessage).not.toHaveBeenCalled();
   });
 });
@@ -101,20 +121,86 @@ describe("useFramedWidgetReady", () => {
     return { ...hook, onError };
   }
 
-  it("is ready after widget_ready, with no timeout", () => {
+  it("is ready after widget_ready, with its variant and no timeout", () => {
     const { result, onError } = renderReady();
-    expect(result.current).toBe(false);
-    post(message("widget_ready", { protocol: 1 }));
-    expect(result.current).toBe(true);
+    expect(result.current).toEqual({
+      ready: false,
+      readyPayload: null,
+      variant: undefined,
+    });
+    post(message("widget_ready", { protocol: 1, variant: "lagoon" }));
+    expect(result.current).toEqual({
+      ready: true,
+      readyPayload: { protocol: 1, variant: "lagoon" },
+      variant: "lagoon",
+    });
     act(() => jest.advanceTimersByTime(FRAMED_WIDGET_LOAD_TIMEOUT_MS));
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("drops a variant the widget doesn't list", () => {
+    const { result } = renderReady();
+    post(message("widget_ready", { protocol: 1, variant: "london" }));
+    expect(result.current).toMatchObject({ ready: true, variant: undefined });
   });
 
   it("reports a terminal load_timeout without widget_ready", () => {
     const { result, onError } = renderReady();
     act(() => jest.advanceTimersByTime(FRAMED_WIDGET_LOAD_TIMEOUT_MS));
-    expect(result.current).toBe(false);
+    expect(result.current.ready).toBe(false);
     expect(onError).toHaveBeenCalledWith("load_timeout", true);
+  });
+
+  describe("while the page is hidden", () => {
+    let visibilityDescriptor;
+
+    const setVisibility = value => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value,
+      });
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+    };
+
+    beforeEach(() => {
+      visibilityDescriptor = Object.getOwnPropertyDescriptor(
+        document,
+        "visibilityState"
+      );
+    });
+
+    afterEach(() => {
+      if (visibilityDescriptor) {
+        Object.defineProperty(
+          document,
+          "visibilityState",
+          visibilityDescriptor
+        );
+      } else {
+        delete document.visibilityState;
+      }
+    });
+
+    it("doesn't run the load timeout until the page is visible", () => {
+      const { onError } = renderReady();
+      setVisibility("hidden");
+      act(() => jest.advanceTimersByTime(FRAMED_WIDGET_LOAD_TIMEOUT_MS * 2));
+      expect(onError).not.toHaveBeenCalled();
+      setVisibility("visible");
+      act(() => jest.advanceTimersByTime(FRAMED_WIDGET_LOAD_TIMEOUT_MS));
+      expect(onError).toHaveBeenCalledWith("load_timeout", true);
+    });
+
+    it("starts the load timeout over when the page is shown again", () => {
+      const { onError } = renderReady();
+      act(() => jest.advanceTimersByTime(FRAMED_WIDGET_LOAD_TIMEOUT_MS - 1));
+      setVisibility("hidden");
+      setVisibility("visible");
+      act(() => jest.advanceTimersByTime(FRAMED_WIDGET_LOAD_TIMEOUT_MS - 1));
+      expect(onError).not.toHaveBeenCalled();
+      act(() => jest.advanceTimersByTime(1));
+      expect(onError).toHaveBeenCalledWith("load_timeout", true);
+    });
   });
 
   it("doesn't time out without a document", () => {
@@ -123,7 +209,7 @@ describe("useFramedWidgetReady", () => {
       useFramedWidgetReady({ widget: WIDGET, src: "", iframeRef, onError })
     );
     act(() => jest.advanceTimersByTime(FRAMED_WIDGET_LOAD_TIMEOUT_MS));
-    expect(result.current).toBe(false);
+    expect(result.current.ready).toBe(false);
     expect(onError).not.toHaveBeenCalled();
   });
 
@@ -146,10 +232,34 @@ describe("useFramedWidgetReady", () => {
     post(message("widget_error", { reason: "render_failed", terminal: false }));
     expect(onError).toHaveBeenCalledWith("render_failed", false);
   });
+
+  it("starts a new load when reloadKey changes", () => {
+    const onError = jest.fn();
+    const { result, rerender } = renderHook(
+      ({ reloadKey }) =>
+        useFramedWidgetReady({
+          widget: WIDGET,
+          src: SRC,
+          iframeRef,
+          onError,
+          reloadKey,
+        }),
+      { initialProps: { reloadKey: 0 } }
+    );
+    post(message("widget_ready", { protocol: 1, variant: "lagoon" }));
+    post(message("widget_error", { reason: "render_failed", terminal: true }));
+    rerender({ reloadKey: 1 });
+    expect(result.current).toMatchObject({ ready: false, variant: undefined });
+    act(() => jest.advanceTimersByTime(FRAMED_WIDGET_LOAD_TIMEOUT_MS));
+    expect(onError.mock.calls).toEqual([
+      ["render_failed", true],
+      ["load_timeout", true],
+    ]);
+  });
 });
 
 describe("useFramedWidgetSize", () => {
-  function renderSize(widgetSize = "medium") {
+  function renderSize() {
     const onAction = jest.fn();
     const hook = renderHook(
       props =>
@@ -160,7 +270,7 @@ describe("useFramedWidgetSize", () => {
           onAction,
           ...props,
         }),
-      { initialProps: { widgetSize } }
+      { initialProps: {} }
     );
     return { ...hook, onAction };
   }
@@ -187,11 +297,10 @@ describe("useFramedWidgetSize", () => {
     expect(result.current.requestedSize).toBeNull();
   });
 
-  it("drops the request when the widget's own size changes", () => {
-    const { result, rerender } = renderSize("medium");
+  it("drops the request when the widget's URL changes", () => {
+    const { result, rerender } = renderSize();
     post(action("change_size", { size: "large" }));
-    expect(result.current.requestedSize).toBe("large");
-    rerender({ widgetSize: "large" });
+    rerender({ src: `${ORIGIN}/1.0.1/index.html` });
     expect(result.current.requestedSize).toBeNull();
   });
 });

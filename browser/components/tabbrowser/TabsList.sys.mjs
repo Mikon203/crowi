@@ -15,6 +15,8 @@ const TAB_DROP_TYPE = "application/x-moz-tabbrowser-tab";
 const ROW_VARIANT_TAB = "tab";
 const ROW_VARIANT_TAB_GROUP = "tab-group";
 
+const GROUP_CONTAINER_CLASS = "all-tabs-group-container";
+
 /**
  * A row of a tabs list, with the tab or tab group it stands for.
  *
@@ -85,7 +87,7 @@ class TabsListBase {
 
   /**
    * @param {object} opts
-   * @param {string} opts.className
+   * @param {string} [opts.className]
    * @param {function(MozTabbrowserTab):boolean} opts.filterFn
    * @param {Element} opts.containerNode
    * @param {XULElement} [opts.dropIndicator=null]
@@ -114,6 +116,8 @@ class TabsListBase {
       this.dropTargetRow = null;
       /** @type {-1|0} */
       this.dropTargetDirection = 0;
+      /** @type {boolean} */
+      this.dropTargetOutsideList = false;
     }
 
     /** @type {Document} */
@@ -132,6 +136,17 @@ class TabsListBase {
   }
 
   /**
+   * The element that listens for drag events. A list can accept drops on a
+   * larger area than the rows it holds, so that a drop next to the rows still
+   * reorders the tabs.
+   *
+   * @returns {Element}
+   */
+  get dropTargetNode() {
+    return this.containerNode;
+  }
+
+  /**
    * Tabs lists can be nested in the DOM, e.g. the list of hidden tabs playing
    * audio sits inside the main tabs list in the All Tabs menu. Bubbling events
    * from a nested list must only be handled by the list that owns the row.
@@ -141,7 +156,22 @@ class TabsListBase {
    */
   #ownsEvent(event) {
     let row = /** @type {Element} */ (event.target).closest("toolbaritem");
-    return !row || row.parentNode == this.containerNode;
+    if (!row) {
+      return true;
+    }
+    let list = row.parentElement;
+    if (this._isGroupContainer(list)) {
+      list = list.parentElement;
+    }
+    return list == this.containerNode;
+  }
+
+  /**
+   * @param {Element|null} element
+   * @returns {boolean}
+   */
+  _isGroupContainer(element) {
+    return !!element?.classList.contains(GROUP_CONTAINER_CLASS);
   }
 
   handleEvent(event) {
@@ -175,8 +205,12 @@ class TabsListBase {
       case "dragstart":
         this.#ownsEvent(event) && this._onDragStart(event);
         break;
+      // `dragover` and `drop` are not filtered by `#ownsEvent`. They listen on
+      // `dropTargetNode`, which is larger than `containerNode`, and
+      // `_getDropTargetFromEvent` maps any position in that area to one of the
+      // rows.
       case "dragover":
-        this.#ownsEvent(event) && this._onDragOver(event);
+        this._onDragOver(event);
         break;
       case "dragleave":
         this._onDragLeave(event);
@@ -185,7 +219,7 @@ class TabsListBase {
         this._onDragEnd(event);
         break;
       case "drop":
-        this.#ownsEvent(event) && this._onDrop(event);
+        this._onDrop(event);
         break;
       case "click":
         this.#ownsEvent(event) && this._onClick(event);
@@ -246,12 +280,18 @@ class TabsListBase {
   _populateDOM() {
     let fragment = this.doc.createDocumentFragment();
     let currentGroupId;
+    /** @type {DocumentFragment|HTMLDivElement} */
+    let parent = fragment;
 
     for (let tab of this.gBrowser.tabs) {
       if (this.filterFn(tab)) {
-        if (tab.group && tab.group.id != currentGroupId) {
-          fragment.appendChild(this._createGroupRow(tab.group));
-          currentGroupId = tab.group.id;
+        if (tab.group?.id != currentGroupId) {
+          currentGroupId = tab.group?.id;
+          parent = fragment;
+          if (tab.group) {
+            parent = this._createGroupContainer(tab.group);
+            fragment.appendChild(parent);
+          }
         }
 
         let tabHiddenByGroup = tab.group?.collapsed && !tab.selected;
@@ -259,7 +299,7 @@ class TabsListBase {
           // Don't show tabs in collapsed tab groups in the main tabs list.
           // However, in the hidden tabs lists, do show hidden tabs even if
           // they belong to collapsed tab groups.
-          fragment.appendChild(this._createRow(tab));
+          parent.appendChild(this._createRow(tab));
         }
       }
     }
@@ -282,9 +322,39 @@ class TabsListBase {
 
   _cleanupDOM() {
     this.containerNode
-      .querySelectorAll(":scope toolbaritem")
+      .querySelectorAll(`:scope .${GROUP_CONTAINER_CLASS}, :scope toolbaritem`)
       .forEach(node => node.remove());
     this.tabToElement = new Map();
+  }
+
+  /**
+   * Creates the element wrapping the rows of a tab group, which exposes them
+   * to assistive technology as a group named after the tab group.
+   *
+   * @param {MozTabbrowserTabGroup} group
+   * @returns {HTMLDivElement}
+   */
+  _createGroupContainer(group) {
+    let groupRow = this._createGroupRow(group);
+    let button = groupRow.firstElementChild;
+    button.id = `${this.containerNode.id}-tab-group-${group.id}`;
+
+    let container = this.doc.createElement("div");
+    container.classList.add(GROUP_CONTAINER_CLASS);
+    container.setAttribute("role", "group");
+    container.setAttribute("aria-labelledby", button.id);
+    container.appendChild(groupRow);
+    return container;
+  }
+
+  /**
+   * @param {MozTabbrowserTabGroup} group
+   * @returns {Element|undefined}
+   */
+  _getGroupContainer(group) {
+    return this.containerNode
+      .querySelector(`[tab-group-id="${group.id}"]`)
+      ?.closest(`.${GROUP_CONTAINER_CLASS}`);
   }
 
   _refreshDOM() {
@@ -325,10 +395,10 @@ class TabsListBase {
 
     if (this.dropIndicator) {
       this.containerNode.addEventListener("dragstart", this);
-      this.containerNode.addEventListener("dragover", this);
-      this.containerNode.addEventListener("dragleave", this);
-      this.containerNode.addEventListener("dragend", this);
-      this.containerNode.addEventListener("drop", this);
+      this.dropTargetNode.addEventListener("dragover", this);
+      this.dropTargetNode.addEventListener("dragleave", this);
+      this.dropTargetNode.addEventListener("dragend", this);
+      this.dropTargetNode.addEventListener("drop", this);
     }
   }
 
@@ -350,10 +420,10 @@ class TabsListBase {
 
     if (this.dropIndicator) {
       this.containerNode.removeEventListener("dragstart", this);
-      this.containerNode.removeEventListener("dragover", this);
-      this.containerNode.removeEventListener("dragleave", this);
-      this.containerNode.removeEventListener("dragend", this);
-      this.containerNode.removeEventListener("drop", this);
+      this.dropTargetNode.removeEventListener("dragover", this);
+      this.dropTargetNode.removeEventListener("dragleave", this);
+      this.dropTargetNode.removeEventListener("dragend", this);
+      this.dropTargetNode.removeEventListener("drop", this);
     }
 
     this.listenersRegistered = false;
@@ -401,24 +471,20 @@ class TabsListBase {
       return;
     }
 
-    let newRow = this._createRow(newTab);
     let nextTab = this.gBrowser.tabContainer.findNextTab(newTab, {
       filter: this.filterFn,
     });
+    if (newTab.group || nextTab?.group) {
+      // Rebuild so the row ends up inside or outside the right tab group
+      // container.
+      this._refreshDOM();
+      return;
+    }
+
+    let newRow = this._createRow(newTab);
     if (!nextTab) {
       // If there's no next tab then append the new row to the end of the menu.
       this._addElement(newRow);
-    } else if (!newTab.group && nextTab.group) {
-      // newTab should not go right before nextTab because then it would
-      // appear to be inside the tab group; instead, put newTab before
-      // nextTab's tab group's row menu item.
-      // Should be equivalent to `.insertBefore(newRow, nextRow.previousSiblingElement)`
-      // but this is more explicit about inserting before the nextTab's tab group's
-      // row menu item.
-      let nextTabTabGroupRow = this.containerNode.querySelector(
-        `:scope [tab-group-id="${nextTab.group.id}"]`
-      );
-      this.containerNode.insertBefore(newRow, nextTabTabGroupRow);
     } else {
       let nextRow = this.tabToElement.get(nextTab);
       if (!nextRow) {
@@ -443,17 +509,16 @@ class TabsListBase {
     item.remove();
     // If removing this grouped tab results in there being no more tabs from
     // this tab group in the menu list, then also remove the tab group label
-    // menu item. This is only relevant right now in tabs lists that only show
-    // hidden tabs. For the normal tabs list, removing the last tab in a group
-    // will also remove the tab group, which re-renders the whole tabs list
-    // with the side-effect of removing the tab group label menu item.
+    // menu item and the element wrapping it. This is only relevant right now
+    // in tabs lists that only show hidden tabs. For the normal tabs list,
+    // removing the last tab in a group will also remove the tab group, which
+    // re-renders the whole tabs list with the side-effect of removing the tab
+    // group label menu item.
     if (
       tab.group &&
       !this.tabToElement.keys().some(t => t.group == tab.group)
     ) {
-      this.containerNode
-        .querySelector(`:scope [tab-group-id="${tab.group.id}"]`)
-        ?.remove();
+      this._getGroupContainer(tab.group)?.remove();
     }
   }
 
@@ -548,7 +613,7 @@ const TABS_PANEL_EVENTS = {
 export class TabsPanel extends TabsListBase {
   /**
    * @param {object} opts
-   * @param {string} opts.className
+   * @param {string} [opts.className]
    * @param {function(MozTabbrowserTab):boolean} opts.filterFn
    * @param {Element} opts.containerNode
    * @param {XULElement} [opts.dropIndicator=null]
@@ -564,6 +629,35 @@ export class TabsPanel extends TabsListBase {
     this.view.addEventListener(TABS_PANEL_EVENTS.show, this);
     /** @type {XULElement|null} */
     this.panelMultiView = null;
+  }
+
+  /**
+   * The panel holds items that are not rows of this list, such as the
+   * "View All Tabs" button. A tab dropped on one of them must still reorder
+   * the tabs, so the whole panel accepts the drop.
+   *
+   * @returns {Element}
+   */
+  get dropTargetNode() {
+    return this.view;
+  }
+
+  /**
+   * Adds rows after the last row. Elements that are not rows, such as the
+   * hidden tabs button, can follow the rows and must stay at the end.
+   *
+   * @param {Element|DocumentFragment} elementOrFragment
+   */
+  _addElement(elementOrFragment) {
+    const lastRow = this._findDropCandidateRow(
+      this.containerNode.lastElementChild,
+      true
+    );
+    if (lastRow) {
+      lastRow.after(elementOrFragment);
+    } else {
+      super._addElement(elementOrFragment);
+    }
   }
 
   handleEvent(event) {
@@ -752,11 +846,15 @@ export class TabsPanel extends TabsListBase {
     button.setAttribute("flex", "1");
     button.setAttribute("crop", "end");
 
+    button.setAttribute("data-l10n-attrs", "aria-description");
     doc.l10n.setAttributes(
       button,
-      "tabbrowser-manager-current-window-tab-group",
+      group.collapsed
+        ? "tabbrowser-manager-current-window-tab-group-collapsed"
+        : "tabbrowser-manager-current-window-tab-group-expanded",
       { tabGroupName: group.label || group.defaultGroupName }
     );
+
     row.appendChild(button);
     return row;
   }
@@ -873,14 +971,6 @@ export class TabsPanel extends TabsListBase {
   }
 
   /**
-   * @param {XulToolbarItem} row
-   * @returns {number}
-   */
-  _getRowIndex(row) {
-    return Array.prototype.indexOf.call(this.containerNode.children, row);
-  }
-
-  /**
    * @param {DragEvent} event
    */
   _onDrop(event) {
@@ -896,10 +986,20 @@ export class TabsPanel extends TabsListBase {
     event.stopPropagation();
 
     let draggedElement = event.dataTransfer.mozGetDataAt(TAB_DROP_TYPE, 0);
+    /** @type {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabbrowserTabGroupLabel} */
     let targetElement =
       getRowVariant(this.dropTargetRow) == ROW_VARIANT_TAB_GROUP
         ? getTabGroupFromRow(this.dropTargetRow).labelElement
         : getTabFromRow(this.dropTargetRow);
+
+    // A tab dropped above or below the list, or below its last row, does not
+    // join a group that starts or ends at the edge of the list.
+    const group = targetElement.group;
+    const groupEdgeTab =
+      this.dropTargetDirection == -1 ? group?.tabs[0] : group?.tabs.at(-1);
+    if (this.dropTargetOutsideList && targetElement == groupEdgeTab) {
+      targetElement = group;
+    }
 
     if (draggedElement === targetElement) {
       this._clearDropTarget();
@@ -933,7 +1033,7 @@ export class TabsPanel extends TabsListBase {
     }
 
     let target = /** @type {Node} */ (event.relatedTarget);
-    while (target && target != this.containerNode) {
+    while (target && target != this.dropTargetNode) {
       target = target.parentNode;
     }
     if (target) {
@@ -955,23 +1055,143 @@ export class TabsPanel extends TabsListBase {
   }
 
   /**
+   * @param {Element|null} element
+   * @returns {boolean}
+   *   Whether `element` is a row of this list, including a row inside a tab
+   *   group container, or a tab group container, which holds rows.
+   */
+  _isDropCandidateRow(element) {
+    if (
+      element?.localName != "toolbaritem" &&
+      !this._isGroupContainer(element)
+    ) {
+      return false;
+    }
+    let list = element.parentElement;
+    if (this._isGroupContainer(list)) {
+      list = list.parentElement;
+    }
+    return list == this.containerNode;
+  }
+
+  /**
+   * @param {Element|null} start
+   * @param {boolean} backward
+   * @returns {Element|null}
+   *   The first drop candidate row at `start` or after it, or at `start` or
+   *   before it if `backward` is true.
+   */
+  _findDropCandidateRow(start, backward) {
+    let element = start;
+    while (element && !this._isDropCandidateRow(element)) {
+      element = backward
+        ? element.previousElementSibling
+        : element.nextElementSibling;
+    }
+    return element;
+  }
+
+  /**
+   * Finds the first row that ends below `y` with a binary search. If that is
+   * a tab group container, searches the rows inside it.
+   *
+   * @param {number} y
+   *   A vertical position in CSS pixels, in client coordinates. These are the
+   *   coordinates of `DragEvent.clientY` and `getBoundingClientRect()`.
+   * @param {HTMLCollection} [children]
+   *   The elements to search.
+   * @returns {XulToolbarItem|null}
+   *   The row, or the last row if no row ends below `y`, or null if the list
+   *   has no rows.
+   */
+  _findRowEndingBelow(y, children = this.containerNode.children) {
+    // Elements that are not rows, such as the hidden tabs button, are only at
+    // the start or the end of the list. Search the range between them.
+    let low = 0;
+    let high = children.length - 1;
+    while (low <= high && !this._isDropCandidateRow(children[low])) {
+      low++;
+    }
+    while (high >= low && !this._isDropCandidateRow(children[high])) {
+      high--;
+    }
+    if (low > high) {
+      return null;
+    }
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (children[mid].getBoundingClientRect().bottom <= y) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    if (this._isGroupContainer(children[low])) {
+      return this._findRowEndingBelow(y, children[low].children);
+    }
+    return /** @type {XulToolbarItem} */ (children[low]);
+  }
+
+  /**
+   * Finds the row that a drag event applies to. A position above the list
+   * resolves to the first visible row, and a position below the list resolves
+   * to the last visible row.
+   *
+   * @param {DragEvent} event
+   * @returns {{row: XulToolbarItem, direction: -1|0, outsideList: boolean}|null}
+   *   `outsideList` is true if the position is above or below the list, or
+   *   below its last row.
+   */
+  _getDropTargetFromEvent(event) {
+    const { clientY } = event;
+    const getDirection = rect =>
+      clientY < rect.top + rect.height * 0.5 ? -1 : 0;
+
+    const hitRow = this._getTargetRowFromEvent(event);
+    if (this._isDropCandidateRow(hitRow)) {
+      return {
+        row: hitRow,
+        direction: getDirection(hitRow.getBoundingClientRect()),
+        outsideList: false,
+      };
+    }
+
+    const containerRect = this.containerNode.getBoundingClientRect();
+    if (clientY < containerRect.top) {
+      const row = this._findRowEndingBelow(containerRect.top);
+      return row && { row, direction: -1, outsideList: true };
+    }
+    if (clientY >= containerRect.bottom) {
+      const row = this._findRowEndingBelow(containerRect.bottom - 1);
+      return row && { row, direction: 0, outsideList: true };
+    }
+
+    // The position is inside the list but not on a row, e.g. on the hidden
+    // tabs button.
+    const row = this._findRowEndingBelow(clientY);
+    if (!row) {
+      return null;
+    }
+    const rect = row.getBoundingClientRect();
+    return {
+      row,
+      direction: getDirection(rect),
+      outsideList: clientY >= rect.bottom,
+    };
+  }
+
+  /**
    * @param {DragEvent} event
    * @returns {boolean}
    */
   _updateDropTarget(event) {
-    const row = this._getTargetRowFromEvent(event);
-    if (!row) {
+    const target = this._getDropTargetFromEvent(event);
+    if (!target) {
       return false;
     }
 
-    const rect = row.getBoundingClientRect();
-    const index = this._getRowIndex(row);
-    if (index === -1) {
-      return false;
-    }
-
-    const threshold = rect.height * 0.5;
-    const direction = event.clientY < rect.top + threshold ? -1 : 0;
+    const { row, direction } = target;
+    this.dropTargetOutsideList = target.outsideList;
     if (
       getRowVariant(row) === ROW_VARIANT_TAB &&
       getTabFromRow(row).splitview
@@ -1003,10 +1223,12 @@ export class TabsPanel extends TabsListBase {
     // Set top to before/after the target row.
     let top;
     if (this.dropTargetDirection === -1) {
-      if (this.dropTargetRow.previousSibling) {
-        const rect = /** @type {Element} */ (
-          this.dropTargetRow.previousSibling
-        ).getBoundingClientRect();
+      const previousRow = this._findDropCandidateRow(
+        this.dropTargetRow.previousElementSibling,
+        true
+      );
+      if (previousRow) {
+        const rect = previousRow.getBoundingClientRect();
         top = rect.top + rect.height;
       } else {
         const rect = this.dropTargetRow.getBoundingClientRect();
@@ -1017,11 +1239,10 @@ export class TabsPanel extends TabsListBase {
       top = rect.top + rect.height;
     }
 
-    // Avoid overflowing the sub view body.
-    const indicatorHeight = 12;
-    const subViewBody = /** @type {Element} */ (holder.parentNode);
-    const subViewBodyRect = subViewBody.getBoundingClientRect();
-    top = Math.min(top, subViewBodyRect.bottom - indicatorHeight);
+    // Keep the indicator in the visible part of the list. The target row can
+    // be scrolled out of view.
+    const containerRect = this.containerNode.getBoundingClientRect();
+    top = Math.min(Math.max(top, containerRect.top), containerRect.bottom);
 
     this.dropIndicator.style.top = `${top - holderOffset - 12}px`;
     this.dropIndicator.collapsed = false;

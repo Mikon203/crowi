@@ -48,6 +48,7 @@
 #include "mozilla/dom/UserActivation.h"
 #include "mozilla/layers/APZCCallbackHelper.h"
 #include "mozilla/layers/CompositorBridgeChild.h"
+#include "mozilla/layers/ImageBridgeChild.h"
 #include "mozilla/layers/PCompositorBridgeTypes.h"
 #include "mozilla/layers/TouchActionHelper.h"
 #include "mozilla/media/MediaUtils.h"
@@ -62,6 +63,7 @@
 #include "nsFrameManager.h"
 #include "nsGlobalWindowInner.h"
 #include "nsGlobalWindowOuter.h"
+#include "nsHtml5FragmentFastPath.h"
 #include "nsIDocShell.h"
 #include "nsIFrame.h"
 #include "nsIObjectLoadingContent.h"
@@ -425,6 +427,13 @@ nsDOMWindowUtils::GetDocumentMetadata(const nsAString& aName,
 NS_IMETHODIMP
 nsDOMWindowUtils::UpdateLayerTree() {
   FlushLayoutWithoutThrottledAnimations();
+  // Some frames, e.g. those of an OffscreenCanvas or a video, are sent over
+  // ImageBridge rather than in the layer transaction. Make sure they have been
+  // sent before the transaction below, which the compositor waits on.
+  if (RefPtr<layers::ImageBridgeChild> imageBridge =
+          layers::ImageBridgeChild::GetSingleton()) {
+    imageBridge->WaitFlushTasks();
+  }
   if (RefPtr<PresShell> ps = GetPresShell()) {
     nsAutoScriptBlocker scriptBlocker;
     RefPtr renderer = ps->GetWindowRenderer();
@@ -1047,8 +1056,8 @@ nsDOMWindowUtils::SendNativeTouchpadPinch(uint32_t aEventPhase, float aScale,
   NS_DispatchToMainThread(NativeInputRunnable::Create(
       NewRunnableMethod<nsIWidget::TouchpadGesturePhase, float,
                         LayoutDeviceIntPoint, int32_t>(
-          "nsIWidget::SynthesizeNativeTouchPadPinch", widget,
-          &nsIWidget::SynthesizeNativeTouchPadPinch,
+          "nsIWidget::SynthesizeNativeTouchpadPinch", widget,
+          &nsIWidget::SynthesizeNativeTouchpadPinch,
           (nsIWidget::TouchpadGesturePhase)aEventPhase, aScale,
           LayoutDeviceIntPoint(aScreenX, aScreenY), aModifierFlags)));
   return NS_OK;
@@ -1163,6 +1172,12 @@ nsDOMWindowUtils::GetParsedStyleSheets(uint32_t* aSheets) {
   } else {
     *aSheets = 0;
   }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsDOMWindowUtils::GetInnerHTMLFastPathCount(uint32_t* aCount) {
+  *aCount = nsHtml5FragmentFastPath::SuccessCount();
   return NS_OK;
 }
 
@@ -2325,7 +2340,7 @@ nsDOMWindowUtils::SendQueryContentEvent(uint32_t aType, int64_t aOffset,
   nsCOMPtr<nsIWidget> targetWidget = widget;
   LayoutDeviceIntPoint pt(aX, aY);
 
-  WidgetQueryContentEvent::Options options;
+  QueryContentOptions options;
   options.mRelativeToInsertionPoint =
       (aAdditionalFlags &
        QUERY_CONTENT_FLAG_OFFSET_RELATIVE_TO_INSERTION_POINT) != 0;
@@ -2444,26 +2459,8 @@ nsDOMWindowUtils::SendContentCommandEvent(const nsAString& aType,
     return NS_ERROR_FAILURE;
   }
 
-  EventMessage msg;
-  if (aType.EqualsLiteral("cut")) {
-    msg = eContentCommandCut;
-  } else if (aType.EqualsLiteral("copy")) {
-    msg = eContentCommandCopy;
-  } else if (aType.EqualsLiteral("paste")) {
-    msg = eContentCommandPaste;
-  } else if (aType.EqualsLiteral("delete")) {
-    msg = eContentCommandDelete;
-  } else if (aType.EqualsLiteral("undo")) {
-    msg = eContentCommandUndo;
-  } else if (aType.EqualsLiteral("redo")) {
-    msg = eContentCommandRedo;
-  } else if (aType.EqualsLiteral("insertText")) {
-    msg = eContentCommandInsertText;
-  } else if (aType.EqualsLiteral("replaceText")) {
-    msg = eContentCommandReplaceText;
-  } else if (aType.EqualsLiteral("pasteTransferable")) {
-    msg = eContentCommandPasteTransferable;
-  } else {
+  EventMessage msg = nsContentUtils::ContentCommandFromString(aType);
+  if (NS_WARN_IF(!msg)) {
     return NS_ERROR_FAILURE;
   }
 

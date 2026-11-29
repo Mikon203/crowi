@@ -9,6 +9,8 @@
 #include "mozilla/TimeStamp.h"
 #include "mozilla/dom/CSSAnimationBinding.h"
 #include "mozilla/dom/KeyframeEffectBinding.h"
+#include "nsAnimationManager.h"
+#include "nsContentUtils.h"
 #include "nsPresContext.h"
 
 namespace mozilla::dom {
@@ -81,6 +83,55 @@ bool CSSAnimation::PendingFromJS() const {
   return Animation::PendingFromJS();
 }
 
+void CSSAnimation::RemovedNamedTimelineReference(const nsAtom* aName) {
+  // Go through the owning element: the effect's target may have been changed
+  // or removed by script. An animation that style no longer owns has already
+  // been dropped.
+  if (!mOwningElement.IsSet()) {
+    return;
+  }
+  nsPresContext* presContext =
+      nsContentUtils::GetContextForContent(mOwningElement.Target().mElement);
+  if (!presContext) {
+    return;
+  }
+  if (auto* manager = presContext->AnimationManager()) {
+    manager->RemoveNamedTimelineAnimation(aName, this);
+  }
+}
+
+void CSSAnimation::CancelFromStyle(PostRestyleMode aPostRestyle) {
+  // Style no longer owns this animation, so nsAnimationManager must stop
+  // updating its named timeline reference.
+  if (const nsAtom* name = GetTimelineName().mName) {
+    RemovedNamedTimelineReference(name);
+  }
+
+  Animation::Cancel(aPostRestyle);
+
+  // When an animation is disassociated with style it enters an odd state
+  // where its composite order is undefined until it first transitions
+  // out of the idle state.
+  //
+  // Even if the composite order isn't defined we don't want it to be random
+  // in case we need to determine the order to dispatch events associated
+  // with an animation in this state. To solve this we treat the animation as
+  // if it had been added to the end of the global animation list so that
+  // its sort order is defined. We'll update this index again once the
+  // animation leaves the idle state.
+  //
+  // Note: We have to update |mAnimationIndex| after calling
+  // Animation::Cancel(), which enqueues animationcancel event, to make sure
+  // we have the correct |mAnimationIndex| in AnimationEventInfo.
+  mAnimationIndex = sNextAnimationIndex++;
+  mNeedsNewAnimationIndexWhenRun = true;
+
+  // We need to do this *after* calling Cancel() since
+  // Cancel() might synchronously trigger a cancel event for which
+  // we need an owning element to target the event at.
+  mOwningElement = OwningElementRef();
+}
+
 void CSSAnimation::PlayFromJS(ErrorResult& aRv) {
   // Note that flushing style below might trigger calls to
   // PlayFromStyle()/PauseFromStyle() on this object.
@@ -132,10 +183,14 @@ void CSSAnimation::Tick(TickState& aState) {
 }
 
 int32_t CSSAnimation::CompareCompositeOrder(
-    const CSSAnimation& aOther, nsContentUtils::NodeIndexCache& aCache) const {
-  MOZ_ASSERT(IsTiedToMarkup() && aOther.IsTiedToMarkup(),
+    const Maybe<EventContext>& aContext, const CSSAnimation& aOther,
+    const Maybe<EventContext>& aOtherContext,
+    nsContentUtils::NodeIndexCache& aCache) const {
+  MOZ_ASSERT((IsTiedToMarkup() || aContext) &&
+                 (aOther.IsTiedToMarkup() || aOtherContext),
              "Should only be called for CSS animations that are sorted "
-             "as CSS animations (i.e. tied to CSS markup)");
+             "as CSS animations (i.e. tied to CSS markup) or with overridden "
+             "target and animation index");
 
   // 0. Object-equality case
   if (&aOther == this) {
@@ -143,11 +198,30 @@ int32_t CSSAnimation::CompareCompositeOrder(
   }
 
   // 1. Sort by document order
-  if (!mOwningElement.Equals(aOther.mOwningElement)) {
-    return mOwningElement.Compare(aOther.mOwningElement, aCache);
+  const OwningElementRef& owningElement1 =
+      IsTiedToMarkup() ? mOwningElement : OwningElementRef(aContext->mTarget);
+  const OwningElementRef& owningElement2 =
+      aOther.IsTiedToMarkup() ? aOther.mOwningElement
+                              : OwningElementRef(aOtherContext->mTarget);
+  if (!owningElement1.Equals(owningElement2)) {
+    return owningElement1.Compare(owningElement2, aCache);
   }
 
   // 2. (Same element and pseudo): Sort by position in animation-name
+  // https://drafts.csswg.org/css-animations-2/#animation-composite-order
+  //
+  // Case 1: if Both have been cancelled, we just sort by the old positions in
+  // the list
+  if (!IsTiedToMarkup() && !aOther.IsTiedToMarkup()) {
+    return aContext->mIndex < aOtherContext->mIndex ? -1 : 1;
+  }
+  // Case 2: if only one animation has been cancelled, the cancelled animation
+  // sorts first.
+  if (IsTiedToMarkup() != aOther.IsTiedToMarkup()) {
+    return !IsTiedToMarkup() ? -1 : 1;
+  }
+  // Case 3: If neither |this| nor |aOther| have been cancelled, we sort by the
+  // positions in the current list.
   MOZ_ASSERT(mAnimationIndex != aOther.mAnimationIndex);
   return mAnimationIndex < aOther.mAnimationIndex ? -1 : 1;
 }

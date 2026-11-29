@@ -941,9 +941,13 @@ bool IonCacheIRCompiler::emitLoadFixedSlotResult(ObjOperandId objId,
   return true;
 }
 
-bool IonCacheIRCompiler::emitLoadFixedSlotTypedResult(ObjOperandId objId,
-                                                      uint32_t offsetOffset,
-                                                      ValueType) {
+bool IonCacheIRCompiler::emitLoadReservedFixedSlotResult(
+    ObjOperandId objId, uint32_t offsetOffset) {
+  return emitLoadFixedSlotResult(objId, offsetOffset);
+}
+
+bool IonCacheIRCompiler::emitLoadReservedFixedSlotTypedResult(
+    ObjOperandId objId, uint32_t offsetOffset, ValueType) {
   // The type is only used by Warp.
   return emitLoadFixedSlotResult(objId, offsetOffset);
 }
@@ -2029,7 +2033,8 @@ void IonIC::attachCacheIRStub(JSContext* cx, const CacheIRWriter& writer,
 
   // Try to reuse a previously-allocated CacheIRStubInfo.
   CacheIRStubKey::Lookup lookup(kind, ICStubEngine::IonIC, writer.codeStart(),
-                                writer.codeLength());
+                                writer.codeLength(),
+                                /* recordsProfilerCallSites = */ false);
   CacheIRStubInfo* stubInfo = jitRealm.getIonCacheIRStubInfo(lookup);
   if (!stubInfo) {
     // Allocate the shared CacheIRStubInfo. Note that the
@@ -2040,7 +2045,8 @@ void IonIC::attachCacheIRStub(JSContext* cx, const CacheIRWriter& writer,
     // For Ion ICs, we don't track/use the makesGCCalls flag, so just pass true.
     bool makesGCCalls = true;
     stubInfo = CacheIRStubInfo::New(kind, ICStubEngine::IonIC, makesGCCalls,
-                                    stubDataOffset, writer);
+                                    stubDataOffset, writer,
+                                    /* recordsProfilerCallSites = */ false);
     if (!stubInfo) {
       return;
     }
@@ -2430,9 +2436,7 @@ bool IonCacheIRCompiler::emitRegExpHasCaptureGroupsResult(
   MOZ_CRASH("Call ICs not used in ion");
 }
 
-bool IonCacheIRCompiler::emitMetaCreateThis(uint32_t numFixedSlots,
-                                            uint32_t numDynamicSlots,
-                                            gc::AllocKind allocKind,
+bool IonCacheIRCompiler::emitMetaCreateThis(gc::AllocKind allocKind,
                                             uint32_t thisShapeOffset,
                                             uint32_t siteOffset) {
   MOZ_CRASH("Call ICs not used in ion");

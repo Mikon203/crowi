@@ -337,7 +337,7 @@
 
     %1$s is the app name and build variant (for example "Firefox Focus", "Firefox Klar Nightly").
   -->
-  <string name="onboarding_first_screen_title">Dobrodošli v %su</string>
+  <string name="onboarding_first_screen_title">Dobrodošli v %1$su</string>
   <!-- New Onboarding flow first screen subtitle the one that appears under title -->
   <string name="onboarding_first_screen_subtitle">Hitro. Zasebno. Brez motenj.</string>
   <!--
@@ -382,14 +382,6 @@
   <string name="onboarding_second_screen_default_browser_button_text">Nastavi kot privzeti brskalnik</string>
   <!-- New Onboarding flow second screen skip onboarding button label -->
   <string name="onboarding_second_screen_skip_button_text">Preskoči</string>
-  <!-- First run tour (Default browser): Title -->
-  <string name="firstrun_defaultbrowser_title">Okrepite svojo zasebnost</string>
-  <!-- First run tour (Search): Title -->
-  <string name="firstrun_search_title">Vaše iskanje, na vaš način</string>
-  <!-- First run tour (Shortcut): Title -->
-  <string name="firstrun_shortcut_title">Dodajte bližnjice na domač zaslon</string>
-  <!-- First run tour (Privacy): Title -->
-  <string name="firstrun_privacy_title">Naj zasebnost postane navada</string>
   <!-- Label of the action that will add the current website to the home screen (shown in the confirmation dialog). -->
   <string name="dialog_addtohomescreen_action_add">Dodaj</string>
   <!-- Label of the action that will close the dialog and not add anything to the home screen (shown in the confirmation dialog). -->
@@ -434,6 +426,8 @@
   -->
   <string name="qualified_identity">Imetnik potrdila: %1$s</string>
   <!--
+    Text shown in Security Information Popup
+
     The European Union eIDAS Regulation specifies a type of certificate
     called a "qualified website authentication certificate" (QWAC) and
     requires that browsers identify and indicate such certificates. This
@@ -535,8 +529,6 @@
   <string name="preference_exceptions_menu_remove">Odstrani</string>
   <!-- Button to remove all websites from the exception list -->
   <string name="preference_exceptions_remove_all_button_label">Odstrani vse spletne strani</string>
-  <!-- Title for Preference screen for cookie blocking for exceptions tracking protection -->
-  <string name="preference_block_cookies_title">Zavračaj piškotke</string>
   <!-- Headline for the tab crash report screen -->
   <string name="tab_crash_report_headline">Oprostite. S tem zavihkom imamo težavo.</string>
   <!-- Subtitle for the tab crash report screen -->
@@ -597,7 +589,7 @@
   <!-- Preference for using dark theme -->
   <string name="preference_dark_theme">Temna</string>
   <!-- Preference for using using dark or light theme automatically set by battery -->
-  <string name="preference_auto_battery_theme">Nastavi ohranjevalnik baterije</string>
+  <string name="preference_auto_battery_theme">Glede na ohranjevalnik baterije</string>
   <!-- Preference for using following device theme -->
   <string name="preference_follow_device_theme">Sledi temi naprave</string>
   <!-- The title of the error page for websites that do not support HTTPS when HTTPS-Only is turned on -->

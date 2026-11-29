@@ -1861,13 +1861,13 @@ void GeckoMediaPluginServiceParent::ClearRecentHistoryOnGMPThread(
   GMP_LOG_DEBUG("{}::{}: since={}", __CLASS__, __FUNCTION__, (int64_t)aSince);
 
   struct MTimeFilter : public DirectoryFilter {
-    explicit MTimeFilter(PRTime aSince) : mSince(aSince) {}
+    explicit MTimeFilter(PRTime aSince) : mSinceMs(aSince / PR_USEC_PER_MSEC) {}
 
-    // Return true if any files under aPath is modified after |mSince|.
+    // Return true if any files under aPath is modified after |mSinceMs|.
     bool IsModifiedAfter(nsIFile* aPath) {
-      PRTime lastModified;
-      nsresult rv = aPath->GetLastModifiedTime(&lastModified);
-      if (NS_SUCCEEDED(rv) && lastModified >= mSince) {
+      int64_t lastModifiedMs;
+      nsresult rv = aPath->GetLastModifiedTime(&lastModifiedMs);
+      if (NS_SUCCEEDED(rv) && lastModifiedMs >= mSinceMs) {
         return true;
       }
       DirectoryEnumerator iter(aPath, DirectoryEnumerator::FilesAndDirs);
@@ -1910,7 +1910,7 @@ void GeckoMediaPluginServiceParent::ClearRecentHistoryOnGMPThread(
     }
 
    private:
-    const PRTime mSince;
+    const int64_t mSinceMs;
   } filter(aSince);
 
   ClearNodeIdAndPlugin(filter);
@@ -2058,14 +2058,14 @@ void GMPServiceParent::BeginShutdown() {
 
 mozilla::ipc::IPCResult GMPServiceParent::RecvLaunchGMP(
     const NodeIdVariant& aNodeIdVariant, const nsACString& aAPI,
-    nsTArray<nsCString>&& aTags, nsTArray<ProcessId>&& aAlreadyBridgedTo,
+    nsTArray<nsCString>&& aTags, nsTArray<GeckoChildID>&& aAlreadyBridgedTo,
     LaunchGMPResolver&& aResolve) {
   GMPLaunchResult result;
 
   if (mService->IsShuttingDown()) {
     result.pluginId() = 0;
     result.pluginType() = GMPPluginType::Unknown;
-    result.pid() = base::kInvalidProcessId;
+    result.childID() = kInvalidGeckoChildID;
     result.result() = NS_ERROR_ILLEGAL_DURING_SHUTDOWN;
     result.errorDescription() = "Service is shutting down."_ns;
     aResolve(std::move(result));
@@ -2077,7 +2077,7 @@ mozilla::ipc::IPCResult GMPServiceParent::RecvLaunchGMP(
   if (NS_WARN_IF(NS_FAILED(rv))) {
     result.pluginId() = 0;
     result.pluginType() = GMPPluginType::Unknown;
-    result.pid() = base::kInvalidProcessId;
+    result.childID() = kInvalidGeckoChildID;
     result.result() = rv;
     result.errorDescription() = "GetNodeId failed."_ns;
     aResolve(std::move(result));
@@ -2092,26 +2092,26 @@ mozilla::ipc::IPCResult GMPServiceParent::RecvLaunchGMP(
   } else {
     result.pluginId() = 0;
     result.pluginType() = GMPPluginType::Unknown;
-    result.pid() = base::kInvalidProcessId;
+    result.childID() = kInvalidGeckoChildID;
     result.result() = NS_ERROR_FAILURE;
     result.errorDescription() = "SelectPluginForAPI returns nullptr."_ns;
     aResolve(std::move(result));
     return IPC_OK();
   }
 
-  if (!gmp->EnsureProcessLoaded(&result.pid())) {
-    result.pid() = base::kInvalidProcessId;
+  if (!gmp->EnsureProcessLoaded(&result.childID())) {
+    result.childID() = kInvalidGeckoChildID;
     result.result() = NS_ERROR_FAILURE;
     result.errorDescription() = "Process has not loaded."_ns;
     aResolve(std::move(result));
     return IPC_OK();
   }
 
-  MOZ_ASSERT(result.pid() != base::kInvalidProcessId);
+  MOZ_ASSERT(result.childID() != kInvalidGeckoChildID);
 
   result.displayName() = gmp->GetDisplayName();
 
-  if (aAlreadyBridgedTo.Contains(result.pid())) {
+  if (aAlreadyBridgedTo.Contains(result.childID())) {
     result.result() = NS_OK;
     aResolve(std::move(result));
     return IPC_OK();

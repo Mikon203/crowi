@@ -59,6 +59,51 @@
   gap: var(--space-small);
 }
 
+.create-top {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The button drops under the title when the two don't fit on one row */
+.create-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-small);
+}
+
+.suggest-button {
+  margin-inline-start: auto;
+  max-width: 100%;
+}
+
+.suggest-status {
+  text-align: end;
+
+  > .error-message {
+    margin-block-start: var(--space-xsmall);
+    margin-inline-start: 0;
+    text-align: start;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .suggest-button.suggesting {
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+}
+
+/* For screen readers only: what the status line says while generating */
+.sr-only {
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
 .monitor-card-title {
   flex: 1;
   min-width: 0;
@@ -98,22 +143,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.favicon-sq {
-  width: var(--size-item-medium);
-  height: var(--size-item-medium);
-  border-radius: var(--border-radius-small);
-  flex: none;
-}
-
-.favicon-fallback {
-  display: grid;
-  place-items: center;
-  background-color: var(--color-accent-primary);
-  color: white;
-  font-weight: var(--font-weight-bold);
-  font-size: var(--font-size-small);
 }
 
 .field {
@@ -261,12 +290,6 @@ moz-input-text::part(label),
   }
 }
 
-@keyframes pulse {
-  50% {
-    opacity: var(--opacity-deemphasized-strong);
-  }
-}
-
 .chatcard {
   cursor: pointer;
 
@@ -304,6 +327,12 @@ moz-input-text::part(label),
   display: flex;
   align-items: center;
   gap: var(--space-small);
+}
+
+.check-limit-reason {
+  margin: 0;
+  color: var(--text-color-deemphasized);
+  font-size: var(--font-size-small);
 }
 
 .mono-dim {
@@ -364,6 +393,8 @@ hr.rule {
 
 .delete-button {
   &::part(button) {
+    width: auto;
+    padding: 0 var(--space-large);
     --button-icon-fill: var(--button-background-color-destructive);
 
     &:hover {

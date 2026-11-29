@@ -730,6 +730,11 @@ child:
     async SetTRRMode(ResolverMode aMode, ResolverMode aModeFromPref);
 
     async NotifyVisited(VisitedQueryResult[] uri);
+    /**
+     * Tell the child that all global history was removed, so the
+     * links it tracks must become unvisited.
+     */
+    async NotifyGlobalHistoryCleared();
 
     /**
      * Tell the child that the system theme has changed, and that a repaint is
@@ -1917,7 +1922,8 @@ both:
      *
      * This message may only be sent to the parent in limited situations. If the
      * new BrowsingContext has a parent window, it must be owned by the
-     * embedding process, otherwise it must be owned by the opener, if set.
+     * embedding process, otherwise the opener window, if set, must belong to
+     * the sending process.
      */
     [LazySend] async CreateBrowsingContext(uint64_t aGroupId, BrowsingContextInitializer aInit);
 
