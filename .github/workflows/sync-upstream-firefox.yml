@@ -94,6 +94,15 @@ jobs:
             git commit -m "Preserve Crowi branding after upstream sync"
           fi
 
+      - name: Keep Crowi's own workflows (token can't push workflow changes)
+        run: |
+          git rm -rfq --ignore-unmatch .github/workflows
+          git checkout main -- .github/workflows
+          git add -A .github/workflows
+          if ! git diff --cached --quiet; then
+            git commit -m "Keep Crowi workflows after upstream sync"
+          fi
+
       - name: Push sync branch
         env:
           SYNC_BRANCH: ${{ steps.merge.outputs.sync_branch }}
