@@ -28,8 +28,6 @@
 #include "nsIScriptError.h"
 #include "nsNetUtil.h"
 
-using mozilla::ipc::PrincipalInfo;
-
 namespace mozilla {
 namespace dom {
 
@@ -183,20 +181,7 @@ nsresult NetworkLoadHandler::DataReceivedFromNetwork(nsIStreamLoader* aLoader,
       return NS_ERROR_NOT_AVAILABLE;
     }
 
-    (void)httpChannel->GetResponseHeader(
-        "content-security-policy"_ns,
-        policyContainerHeaders.mContentSecurityPolicy);
-
-    (void)httpChannel->GetResponseHeader(
-        "content-security-policy-report-only"_ns,
-        policyContainerHeaders.mContentSecurityPolicyReportOnly);
-
-    (void)httpChannel->GetResponseHeader(
-        "connection-allowlist"_ns, policyContainerHeaders.mConnectionAllowlist);
-
-    (void)httpChannel->GetResponseHeader(
-        "connection-allowlist-report-only"_ns,
-        policyContainerHeaders.mConnectionAllowlistReportOnly);
+    policyContainerHeaders = PolicyContainer::Headers::FromChannel(httpChannel);
 
     (void)httpChannel->GetResponseHeader("referrer-policy"_ns, tRPHeaderCValue);
 
@@ -424,11 +409,8 @@ nsresult NetworkLoadHandler::PrepareForRequest(nsIRequest* aRequest) {
   nsCOMPtr<nsIPrincipal> channelPrincipal;
   MOZ_TRY(ssm->GetChannelResultPrincipal(channel,
                                          getter_AddRefs(channelPrincipal)));
+  ir->SetPrincipal(channelPrincipal);
 
-  auto principalInfo = std::make_unique<PrincipalInfo>();
-  MOZ_TRY(PrincipalToPrincipalInfo(channelPrincipal, principalInfo.get()));
-
-  ir->SetPrincipalInfo(std::move(principalInfo));
   ir->Headers()->FillResponseHeaders(channel);
 
   RefPtr<CacheCreator> cacheCreator = mRequestHandle->GetCacheCreator();

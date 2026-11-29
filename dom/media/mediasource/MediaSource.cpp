@@ -189,6 +189,19 @@ void MediaSource::IsTypeSupported(const nsAString& aType,
   if (mimeType == MEDIAMIMETYPE("audio/webm")) {
     return;
   }
+  // https://w3c.github.io/mse-byte-stream-format-mpeg-audio/#mime-types
+  // The "codecs" MIME-type parameter MUST NOT be used with these MIME-types.
+  // An empty codecs parameter is deliberately accepted, though: it is treated
+  // as if it were absent, as for the other types here and as in Chrome and
+  // Safari.
+  if (mimeType == MEDIAMIMETYPE(AUDIO_MP3) &&
+      StaticPrefs::media_mediasource_mp3_enabled() && codecs.IsEmpty()) {
+    return;
+  }
+  if (mimeType == MEDIAMIMETYPE(AUDIO_AAC) &&
+      StaticPrefs::media_mediasource_aac_enabled() && codecs.IsEmpty()) {
+    return;
+  }
 
   return aRv.ThrowNotSupportedError("Type not supported in MediaSource");
 }
@@ -621,9 +634,8 @@ void MediaSource::DurationChangeOnEndOfStream() {
   // segment; ToBase(USECS_PER_S) overflows in that case. Skip setting the
   // duration rather than crashing — the clip is malformed anyway.
   if (!newDuration.IsValid()) {
-    MSE_DEBUG(
-        "DurationChangeOnEndOfStream: duration overflow (highestEndTime=%s)",
-        highestEndTime.ToString().get());
+    MSE_DEBUG("duration overflow (highestEndTime={})",
+              highestEndTime.ToString().get());
     return;
   }
   MSE_DEBUG("DurationChangeOnEndOfStream(newDuration={})",

@@ -283,6 +283,7 @@ module.exports = {
     "stylelint-plugin-mozilla/media-query-no-invalid": true,
     "stylelint-plugin-mozilla/no-base-design-tokens": true,
     "stylelint-plugin-mozilla/no-has-selector": true,
+    "stylelint-plugin-mozilla/use-boolean-forced-colors-query": true,
     "stylelint-plugin-mozilla/use-design-tokens": true,
     "stylelint-plugin-mozilla/use-paired-color-tokens": true,
   },
@@ -436,6 +437,9 @@ module.exports = {
         "testing/**",
         "**/test/**",
         "**/tests/**",
+        // Shared with the DevTools highlighters, which do not use design tokens
+        "toolkit/themes/shared/eyedropper-common.css",
+        "toolkit/themes/shared/eyedropper.css",
         // UA Widgets should not use design tokens
         "toolkit/themes/shared/colorpicker-common.css",
         "toolkit/themes/shared/colorpicker.css",
@@ -488,9 +492,14 @@ module.exports = {
       },
     },
     {
-      // non-logical properties make sense in devtools/ where physical positioning always makes sense
       name: "logical-properties-rule-off",
-      files: ["devtools/**"],
+      files: [
+        // non-logical properties make sense in devtools/ where physical positioning always makes sense
+        "devtools/**",
+        // the Windows WebBrowser engine does not support all logical properties
+        "browser/installer/windows/nsis/content/**",
+        "browser/branding/**/stubinstaller/**",
+      ],
       rules: {
         "csstools/use-logical": null,
       },

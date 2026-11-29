@@ -4,7 +4,6 @@
 
 // Import globals from the files imported by the .xul files.
 /* import-globals-from main.js */
-/* import-globals-from sync.js */
 /* import-globals-from findInPage.js */
 /* import-globals-from /browser/base/content/utilityOverlay.js */
 /* import-globals-from /toolkit/content/preferencesBindings.js */
@@ -252,7 +251,7 @@ const CONFIG_PANES = Object.freeze({
   about: {
     l10nId: "about-firefox-header",
     iconSrc: "chrome://browser/skin/sidebar/firefox.svg",
-    groupIds: ["updates", "support"],
+    groupIds: ["updates", "support", "newsletter"],
     module: "chrome://browser/content/preferences/config/about-firefox.mjs",
     visible: () => srdSectionPrefs.all,
   },
@@ -380,6 +379,8 @@ const CONFIG_PANES = Object.freeze({
     groupIds: ["manageMemories"],
     module: "chrome://browser/content/preferences/config/aiFeatures.mjs",
     supportPage: "smart-window-memories",
+    visible: () =>
+      Services.prefs.getBoolPref("browser.smartwindow.enabled", false),
   },
   managePayments: {
     parent: "passwordsAutofill",
@@ -420,8 +421,15 @@ const CONFIG_PANES = Object.freeze({
     l10nId: "ai-window-personalize-header",
     iconSrc: "chrome://browser/skin/smart-window-mono-32.svg",
     badge: "beta",
-    groupIds: ["assistantDefaultGroup", "assistantModelGroup", "memoriesGroup"],
+    groupIds: Services.prefs.getBoolPref(
+      "browser.smartwindow.firstrun.singlePageWithAutoModel",
+      false
+    )
+      ? ["assistantDefaultGroup", "memoriesGroup", "assistantModelGroup"]
+      : ["assistantDefaultGroup", "assistantModelGroup", "memoriesGroup"],
     module: "chrome://browser/content/preferences/config/aiFeatures.mjs",
+    visible: () =>
+      Services.prefs.getBoolPref("browser.smartwindow.enabled", false),
   },
   passwordsAutofill: {
     l10nId: "preferences-passwords-autofill-header",
@@ -473,7 +481,6 @@ const CONFIG_PANES = Object.freeze({
       "referrals",
     ],
     module: "chrome://browser/content/preferences/config/account-sync.mjs",
-    replaces: "sync",
   },
   moreFromMozilla: {
     l10nId: "more-from-moz-page-header",
@@ -592,21 +599,6 @@ function init_all() {
       );
   }
 
-  // The Sync category needs to be the last of the "real" categories
-  // registered and initialized since many tests wait for the
-  // "sync-pane-loaded" observer notification before starting the test.
-  let accountsEnabled = Services.prefs.getBoolPref(
-    "identity.fxaccounts.enabled"
-  );
-  let categorySync = document.getElementById("category-sync");
-  if (redesignEnabled) {
-    categorySync.setAttribute("data-l10n-id", "pane-account-sync-title2");
-    categorySync.iconSrc = "chrome://browser/skin/fxa/avatar-empty.svg";
-    categorySync.hidden = false;
-  } else if (accountsEnabled) {
-    categorySync.hidden = false;
-    register_module("paneSync", gSyncPane);
-  }
   register_module("paneSearchResults", gSearchResultsPane);
   for (let [id, config] of Object.entries(CONFIG_PANES)) {
     if (!redesignEnabled && config.replaces) {
@@ -640,7 +632,6 @@ function init_all() {
   }
 
   gSearchResultsPane.init();
-  gMainPane.preInit();
 
   let categories = document.getElementById("categories");
   categories.addEventListener("change-view", event => {
@@ -806,7 +797,13 @@ async function gotoPref(
         'moz-page-nav-button[view="' + CSS.escape(category) + '"]'
       )
     );
-    if (!item || item.hidden) {
+    if (
+      !item ||
+      item.hidden ||
+      !SettingPaneManager.isVisible(
+        internalPrefCategoryNameToFriendlyName(category)
+      )
+    ) {
       unknownCategory = true;
       category = kDefaultCategoryInternalName;
       item = categories.querySelector(
@@ -1150,15 +1147,7 @@ async function confirmRestartPrompt(
   // If we have the second confirmation dialog for restart, see if the user
   // cancels out at that point.
   if (buttonIndex == CONFIRM_RESTART_PROMPT_RESTART_NOW) {
-    let cancelQuit = Cc["@mozilla.org/supports-PRBool;1"].createInstance(
-      Ci.nsISupportsPRBool
-    );
-    Services.obs.notifyObservers(
-      cancelQuit,
-      "quit-application-requested",
-      "restart"
-    );
-    if (cancelQuit.data) {
+    if (!Services.startup.canQuit("restart")) {
       buttonIndex = CONFIRM_RESTART_PROMPT_CANCEL;
     }
   }

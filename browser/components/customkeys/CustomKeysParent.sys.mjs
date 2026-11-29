@@ -166,13 +166,25 @@ export class CustomKeysParent extends JSWindowActorParent {
     );
     add(cat, "key_findPrevious", "customkeys-edit-find-previous");
     add(cat, "key_findPrevious2", "customkeys-edit-find-previous");
+    if (isMac) {
+      add(cat, "key_findSelection", "customkeys-edit-find-selection");
+    }
     cat = keys[toolsCat];
     add(cat, "key_screenshot", "customkeys-tools-screenshot");
+    // The shortcut is disabled unless locking windows is enabled in settings.
+    if (
+      !topWin.document
+        .getElementById("key_lockWindows")
+        ?.hasAttribute("disabled")
+    ) {
+      add(cat, "key_lockWindows", "customkeys-tools-lock-windows");
+    }
     const browserToolsCat =
       topWin.document.getElementById("browserToolsMenu").label;
     cat = keys[browserToolsCat];
     add(cat, "key_toggleToolboxF12", "customkeys-dev-tools");
     add(cat, "key_inspector", "customkeys-dev-inspector");
+    add(cat, "key_inspectorMac", "customkeys-dev-inspector");
     add(cat, "key_webconsole", "customkeys-dev-webconsole");
     add(cat, "key_jsdebugger", "customkeys-dev-debugger");
     add(cat, "key_netmonitor", "customkeys-dev-network");

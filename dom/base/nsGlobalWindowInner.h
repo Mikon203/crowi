@@ -94,7 +94,6 @@ enum class ScreenOrientation : uint32_t;
 namespace dom {
 class BarProp;
 class BrowsingContext;
-struct ChannelPixelLayout;
 class Credential;
 class ClientSource;
 class Console;
@@ -108,7 +107,6 @@ class External;
 class FunctionOrTrustedScriptOrString;
 class Gamepad;
 class ContentMediaController;
-enum class ImageBitmapFormat : uint8_t;
 class IdleRequest;
 class IdleRequestCallback;
 class IdleRequestMap;
@@ -257,6 +255,11 @@ class nsGlobalWindowInner final : public mozilla::dom::EventTarget,
   void ReportToConsole(uint32_t aErrorFlags, const nsCString& aCategory,
                        PropertiesFile aFile, const nsCString& aMessageName,
                        const nsTArray<nsString>& aParams,
+                       const mozilla::SourceLocation& aLocation) override;
+  void ReportToConsole(uint32_t aErrorFlags, const nsCString& aCategory,
+                       mozilla::dom::FluentResourceFile aFile,
+                       const nsCString& aL10nId,
+                       const nsTArray<mozilla::intl::FluentArg>& aArgs,
                        const mozilla::SourceLocation& aLocation) override;
 
   void TraceGlobalJSObject(JSTracer* aTrc);
@@ -554,14 +557,6 @@ class nsGlobalWindowInner final : public mozilla::dom::EventTarget,
   void NotifyActiveVRDisplaysChanged();
   void NotifyDetectXRRuntimesCompleted();
   void NotifyPresentationGenerationChanged(uint32_t aDisplayID);
-
-  void DispatchVRDisplayActivate(uint32_t aDisplayID,
-                                 mozilla::dom::VRDisplayEventReason aReason);
-  void DispatchVRDisplayDeactivate(uint32_t aDisplayID,
-                                   mozilla::dom::VRDisplayEventReason aReason);
-  void DispatchVRDisplayConnect(uint32_t aDisplayID);
-  void DispatchVRDisplayDisconnect(uint32_t aDisplayID);
-  void DispatchVRDisplayPresentChange(uint32_t aDisplayID);
 
 #define EVENT(name_, id_, type_, struct_)                              \
   mozilla::dom::EventHandlerNonNull* GetOn##name_() {                  \
@@ -1216,7 +1211,7 @@ class nsGlobalWindowInner final : public mozilla::dom::EventTarget,
   void DisconnectAndClearGroupMessageManagers() {
     MOZ_RELEASE_ASSERT(IsChromeWindow());
     for (const auto& entry : mChromeFields.mGroupMessageManagers) {
-      mozilla::dom::ChromeMessageBroadcaster* mm = entry.GetWeak();
+      mozilla::dom::ChromeMessageBroadcaster* mm = entry.GetRawPtr();
       if (mm) {
         mm->Disconnect();
       }

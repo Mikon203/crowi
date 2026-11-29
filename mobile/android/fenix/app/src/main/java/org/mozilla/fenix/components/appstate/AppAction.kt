@@ -4,6 +4,7 @@
 
 package org.mozilla.fenix.components.appstate
 
+import androidx.annotation.StringRes
 import com.google.android.material.snackbar.BaseTransientBottomBar.LENGTH_SHORT
 import mozilla.components.browser.state.search.SearchEngine
 import mozilla.components.browser.state.state.content.DownloadState
@@ -64,9 +65,6 @@ sealed class AppAction : Action {
 
     /** Updates whether the first frame of the homescreen has been [drawn]. */
     data class UpdateFirstFrameDrawn(val drawn: Boolean) : AppAction()
-
-    /** Updates whether the fox peek animation should play on the next homepage view. */
-    data class UpdateShowFoxPeekAnimation(val ready: Boolean) : AppAction()
 
     data class AddNonFatalCrash(val crash: NativeCodeCrash) : AppAction()
 
@@ -153,6 +151,22 @@ sealed class AppAction : Action {
 
     /** Action dispatched when open in firefox action is completed. */
     data object OpenInFirefoxFinished : AppAction()
+
+    /**
+     * Action dispatched when the user adds the page they are viewing to a group.
+     *
+     * @property groupTitle The group's title, displayed to the user.
+     * @property groupId The group's id, used to navigate the user to TabsTray with the group open.
+     */
+    data class TabAddedToGroup(val groupTitle: String, val groupId: String) : AppAction()
+
+    /**
+     * Action dispatched when the user moves the page they are viewing from one group to another.
+     *
+     * @property groupTitle The group's title, displayed to the user.
+     * @property groupId The group's id, used to navigate the user to TabsTray with the group open.
+     */
+    data class TabMovedToGroup(val groupTitle: String, val groupId: String) : AppAction()
 
     /**
      * Updates whether Firefox is the default browser.
@@ -818,8 +832,10 @@ sealed class AppAction : Action {
          * [IPProtectionSnackbarAction] dispatched to show a snackbar with a custom title and with an action that
          * navigates the user into the IP Protection settings screen.
          *
-         * @property title The title to display in the snackbar.
+         * @property titleResId The resource ID of the title to display in the snackbar.
+         * @property arguments The placeholder arguments to use in the snackbar.
          */
-        data class ShowActionSettingsSnackbar(val title: String) : IPProtectionSnackbarAction()
+        data class ShowActionSettingsSnackbar(@StringRes val titleResId: Int, val arguments: List<Any> = emptyList()) :
+            IPProtectionSnackbarAction()
     }
 }

@@ -30,7 +30,7 @@ rtc_library("media_constraints") {
 }
 
 if (rtc_include_tests) {
-  rtc_cc_test("sdk_tests") {
+  rtc_cc_test("media_constraints_unittest") {
     sources = [ "media_constraints_unittest.cc" ]
     deps = [
       ":media_constraints",
@@ -1175,6 +1175,7 @@ if (is_ios || is_mac) {
         "../pc:peer_connection_factory",
         "../pc:webrtc_sdp",
         "../rtc_base:checks",
+        "../rtc_base:copy_on_write_buffer",
         "../rtc_base:event_tracer",
         "../rtc_base:logging",
         "../rtc_base:network_constants",
@@ -1312,8 +1313,7 @@ if (is_ios || is_mac) {
         }
 
         # These tests use static linking.
-        rtc_test("sdk_unittests") {
-          is_xctest = true
+        rtc_xctest("sdk_unittests") {
           info_plist = "//test/ios/Info.plist"
 
           extra_substitutions = [ "GTEST_BUNDLE_ID_SUFFIX=generic-unit-test" ]
@@ -1326,8 +1326,7 @@ if (is_ios || is_mac) {
         }
 
         # These tests link to the framework.
-        rtc_test("sdk_framework_unittests") {
-          is_xctest = true
+        rtc_xctest("sdk_framework_unittests") {
           info_plist = "//test/ios/Info.plist"
           sources = [
             "objc/unittests/RTCDoNotPutCPlusPlusInFrameworkHeaders_xctest.m",

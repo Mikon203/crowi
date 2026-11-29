@@ -25,38 +25,14 @@
 #include "pc/media_factory.h"
 #include "rtc_base/checks.h"
 #include "rtc_base/internal/default_socket_server.h"
-#include "rtc_base/logging.h"
 #include "rtc_base/network.h"
 #include "rtc_base/socket_factory.h"
 #include "rtc_base/socket_server.h"
-#include "rtc_base/system/ignore_warnings.h"
 #include "rtc_base/thread.h"
 
 namespace webrtc {
 
 namespace {
-
-// Returns the network thread that the application supplied, if any. Support for
-// a worker thread that is distinct from the network thread is being removed.
-// For compatibility with applications that supply a worker thread but no
-// network thread, the worker thread is used as the network thread if its socket
-// server can create sockets. That joins the worker and network threads.
-RTC_PUSH_IGNORING_WDEPRECATED_DECLARATIONS()
-Thread* absl_nullable ResolveNetworkThread(
-    const PeerConnectionFactoryDependencies& dependencies) {
-  Thread* worker_thread = dependencies.worker_thread;
-  if (dependencies.network_thread != nullptr || worker_thread == nullptr ||
-      !worker_thread->socketserver()->CanCreateSockets()) {
-    return dependencies.network_thread;
-  }
-  RTC_LOG(LS_WARNING)
-      << "PeerConnectionFactoryDependencies::worker_thread is set while "
-         "network_thread is not. The worker thread will be used as the "
-         "network thread. Applications should set network_thread instead. "
-         "See PSA: https://groups.google.com/g/discuss-webrtc/c/Fs_Hd5XNJh0";
-  return worker_thread;
-}
-RTC_POP_IGNORING_WDEPRECATED_DECLARATIONS()
 
 Thread* MaybeStartNetworkThread(
     Thread* old_thread,
@@ -102,19 +78,6 @@ std::unique_ptr<SctpTransportFactoryInterface> MaybeCreateSctpFactory(
 #endif
 }
 
-// Returns the thread to use as the worker thread. Support for a worker thread
-// that is distinct from the network thread is being removed, so applications
-// should stop supplying one. Reading the deprecated member is confined to this
-// function in order to keep the warning suppression as narrow as possible.
-RTC_PUSH_IGNORING_WDEPRECATED_DECLARATIONS()
-Thread* absl_nonnull ResolveWorkerThread(
-    const PeerConnectionFactoryDependencies& dependencies,
-    Thread* absl_nonnull network_thread) {
-  return dependencies.worker_thread != nullptr ? dependencies.worker_thread
-                                               : network_thread;
-}
-RTC_POP_IGNORING_WDEPRECATED_DECLARATIONS()
-
 }  // namespace
 
 // Static
@@ -125,25 +88,23 @@ scoped_refptr<ConnectionContext> ConnectionContext::Create(
       new ConnectionContext(env, dependencies));
 }
 
-// Access to the media engine operations is constrained to the worker thread.
+// Access to the media engine operations is constrained to the network thread.
 // This accessor via `MediaEngineReference` is provided to help ensure that a
-// reference is held and that the call is being issued on the worker thread.
+// reference is held and that the call is being issued on the network thread.
 MediaEngineInterface* ConnectionContext::MediaEngineReference::media_engine()
     const {
-  RTC_DCHECK_RUN_ON(c_->worker_thread());
-  RTC_DCHECK(c_->media_engine_w());
-  return c_->media_engine_w();
+  RTC_DCHECK_RUN_ON(c_->network_thread());
+  RTC_DCHECK(c_->media_engine_n());
+  return c_->media_engine_n();
 }
 
 ConnectionContext::ConnectionContext(
     const Environment& env,
     PeerConnectionFactoryDependencies* absl_nonnull dependencies)
     : is_configured_for_media_(dependencies->media_factory != nullptr),
-      network_thread_(
-          MaybeStartNetworkThread(ResolveNetworkThread(*dependencies),
-                                  owned_socket_factory_,
-                                  owned_network_thread_)),
-      worker_thread_(ResolveWorkerThread(*dependencies, network_thread_)),
+      network_thread_(MaybeStartNetworkThread(dependencies->network_thread,
+                                              owned_socket_factory_,
+                                              owned_network_thread_)),
       signaling_thread_(MaybeWrapThread(dependencies->signaling_thread,
                                         wraps_current_thread_)),
       media_engine_(
@@ -161,38 +122,19 @@ ConnectionContext::ConnectionContext(
                                  network_thread())) {
   RTC_DCHECK_RUN_ON(signaling_thread_);
   RTC_DCHECK(network_thread_ != nullptr);
-  RTC_DCHECK(worker_thread_ != nullptr);
   RTC_DCHECK(!(default_network_manager_ && network_monitor_factory_))
       << "You can't set both network_manager and network_monitor_factory.";
 
-  if (worker_thread_ != network_thread_) {
-    RTC_LOG(LS_ERROR)
-        << "\n"
-        << "***************************************************************\n"
-        << "* DEPRECATION: A worker thread distinct from the network      *\n"
-        << "* thread is configured. Support for a separate worker thread  *\n"
-        << "* is being removed. Applications must stop supplying          *\n"
-        << "* PeerConnectionFactoryDependencies::worker_thread.           *\n"
-        << "* PSA: https://groups.google.com/g/discuss-webrtc/c/Fs_Hd5XNJh0\n"
-        << "***************************************************************";
-  }
-
-  signaling_thread_->AllowInvokesToThread(worker_thread());
   signaling_thread_->AllowInvokesToThread(network_thread_);
-  worker_thread_->AllowInvokesToThread(network_thread_);
   if (!network_thread_->IsCurrent()) {
     // network_thread_->IsCurrent() == true means signaling_thread_ is
     // network_thread_. In this case, no further action is required as
     // signaling_thread_ can already invoke network_thread_.
-    network_thread_->PostTask(
-        [thread = network_thread_, worker_thread = worker_thread_] {
-          thread->DisallowBlockingCalls();
-          thread->DisallowAllInvokes();
-          if (worker_thread == thread) {
-            // In this case, worker_thread_ == network_thread_
-            thread->AllowInvokesToThread(thread);
-          }
-        });
+    network_thread_->PostTask([network_thread = network_thread_] {
+      network_thread->DisallowBlockingCalls();
+      network_thread->DisallowAllInvokes();
+      network_thread->AllowInvokesToThread(network_thread);
+    });
   }
 
   SocketFactory* socket_factory = dependencies->socket_factory;
@@ -224,7 +166,6 @@ ConnectionContext::ConnectionContext(
   // restrictive limits and end with the least permissive ones.
   // This will give warnings for all cases.
   signaling_thread_->SetDispatchWarningMs(100);
-  worker_thread_->SetDispatchWarningMs(30);
   network_thread_->SetDispatchWarningMs(10);
 
   blocking_media_engine_destruction_ =
@@ -241,7 +182,7 @@ ConnectionContext::~ConnectionContext() {
   // `blocking_media_engine_destruction_` flag.
   RTC_DCHECK_EQ(media_engine_reference_count_, 0);
 
-  // `media_engine_` requires destruction to happen on the worker thread.
+  // `media_engine_` requires destruction to happen on the network thread.
   if (blocking_media_engine_destruction_) {
     // The media engine shares its Environment with objects that may outlive
     // the ConnectionContext if this call is not blocking. If Environment is
@@ -251,12 +192,12 @@ ConnectionContext::~ConnectionContext() {
     // The plan is to address the problem with a new Terminate(callback) method,
     // which is referenced in webrtc:443588673, but pending this one can
     // control this with field trial `WebRTC-SynchronousDestructors`.
-    worker_thread_->BlockingCall([&] { media_engine_ = nullptr; });
+    network_thread_->BlockingCall([&] { media_engine_ = nullptr; });
   } else {
-    worker_thread_->PostTask([media_engine = std::move(media_engine_)] {});
+    network_thread_->PostTask([media_engine = std::move(media_engine_)] {});
   }
 
-  // Make sure `worker_thread()` and `signaling_thread()` outlive
+  // Make sure `network_thread()` and `signaling_thread()` outlive
   // `default_socket_factory_` and `default_network_manager_`.
   default_socket_factory_ = nullptr;
   default_network_manager_ = nullptr;
@@ -265,13 +206,13 @@ ConnectionContext::~ConnectionContext() {
     ThreadManager::Instance()->UnwrapCurrentThread();
 }
 
-MediaEngineInterface* ConnectionContext::media_engine_w() {
-  RTC_DCHECK_RUN_ON(worker_thread());
+MediaEngineInterface* ConnectionContext::media_engine_n() {
+  RTC_DCHECK_RUN_ON(network_thread());
   return media_engine_.get();
 }
 
 void ConnectionContext::ApplyGlobalAudioOptions(const AudioOptions& options) {
-  RTC_DCHECK_RUN_ON(worker_thread());
+  RTC_DCHECK_RUN_ON(network_thread());
   global_audio_options_.SetAll(options);
   if (media_engine_reference_count_ > 0) {
     media_engine_->voice().ApplyGlobalOptions(global_audio_options_);
@@ -279,7 +220,7 @@ void ConnectionContext::ApplyGlobalAudioOptions(const AudioOptions& options) {
 }
 
 void ConnectionContext::AddRefMediaEngine() {
-  RTC_DCHECK_RUN_ON(worker_thread());
+  RTC_DCHECK_RUN_ON(network_thread());
   RTC_DCHECK_GE(media_engine_reference_count_, 0);
   RTC_DCHECK(media_engine_);
   ++media_engine_reference_count_;
@@ -290,7 +231,7 @@ void ConnectionContext::AddRefMediaEngine() {
 }
 
 void ConnectionContext::ReleaseMediaEngine() {
-  RTC_DCHECK_RUN_ON(worker_thread());
+  RTC_DCHECK_RUN_ON(network_thread());
   RTC_DCHECK_GT(media_engine_reference_count_, 0);
   RTC_DCHECK(media_engine_);
   --media_engine_reference_count_;

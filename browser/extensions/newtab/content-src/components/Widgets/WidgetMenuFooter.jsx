@@ -4,6 +4,7 @@
 
 import React from "react";
 import { actionCreators as ac, actionTypes as at } from "common/Actions.mjs";
+import { WIDGET_SOURCES, setWidgetEnabled } from "common/WidgetsRegistry.mjs";
 import { MoveSubmenu } from "./MoveSubmenu";
 import { WidgetHideMenuItem } from "./WidgetPlacement";
 
@@ -19,6 +20,7 @@ export const WidgetMenuFooter = ({
   widgetEnabledMap,
   widgetName,
   enabledPref,
+  extensionID,
   widgetSize,
   learnMoreL10nId,
   sizeSubmenu,
@@ -30,17 +32,14 @@ export const WidgetMenuFooter = ({
 }) => {
   const handleHide = () => {
     dispatch(
-      ac.OnlyToMain({
-        type: at.SET_PREF,
-        data: { name: enabledPref, value: false },
-      })
+      setWidgetEnabled({ id: widgetId, enabledPref, extensionID }, false)
     );
     dispatch(
       ac.OnlyToMain({
         type: at.WIDGETS_ENABLED,
         data: {
           widget_name: widgetName,
-          widget_source: "context_menu",
+          widget_source: WIDGET_SOURCES.CONTEXT_MENU,
           enabled: false,
           widget_size: widgetSize,
         },

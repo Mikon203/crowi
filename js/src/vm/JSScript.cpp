@@ -2823,7 +2823,7 @@ void JSScript::assertValidJumpTargets() const {
     // bytecode order, followed by the JSOp::TableSwitch case targets. Each of
     // these entries is the offset of the op's JSOp::AfterYield.
     if (loc.is(JSOp::InitialYield) || loc.is(JSOp::Yield) ||
-        loc.is(JSOp::Await)) {
+        loc.is(JSOp::AwaitThenYield) || loc.is(JSOp::Await)) {
       MOZ_ASSERT(numSuspends < resumeOffsets().size());
       MOZ_ASSERT(loc.getResumeIndex() == numSuspends);
       MOZ_ASSERT(resumeOffsets()[numSuspends] ==
@@ -4011,10 +4011,10 @@ JS::ubi::Base::Size JS::ubi::Concrete<BaseScript>::size(
     size += allocSitesSize;
 
     size_t baselineSize = 0;
-    jit::AddSizeOfBaselineData(script, mallocSizeOf, &baselineSize);
+    jit::AddSizeOfBaselineData(script, &baselineSize);
     size += baselineSize;
 
-    size += jit::SizeOfIonData(script, mallocSizeOf);
+    size += jit::SizeOfIonData(script);
   }
 
   MOZ_ASSERT(size > 0);

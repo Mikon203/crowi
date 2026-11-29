@@ -7,7 +7,6 @@
 package org.mozilla.fenix.ui.robots
 
 import android.util.Log
-import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -141,7 +140,6 @@ class TabDrawerRobot(private val composeTestRule: ComposeTestRule) {
         )
     }
 
-    @OptIn(ExperimentalTestApi::class)
     fun verifyExistingOpenTabs(vararg titles: String) {
         titles.forEach { title ->
             Log.i(TAG, "verifyExistingOpenTabs: Waiting for $waitingTime ms for tab with title: $title to exist")
@@ -153,7 +151,6 @@ class TabDrawerRobot(private val composeTestRule: ComposeTestRule) {
         }
     }
 
-    @OptIn(ExperimentalTestApi::class)
     fun verifyOpenTabsOrder(title: String, position: Int, isListViewEnabled: Boolean = false) {
         composeTestRule.waitUntilAtLeastOneExists(
             hasText(title),
@@ -191,7 +188,6 @@ class TabDrawerRobot(private val composeTestRule: ComposeTestRule) {
         }
     }
 
-    @OptIn(ExperimentalTestApi::class)
     fun verifyNormalTabsList() {
         composeTestRule.waitUntilAtLeastOneExists(hasTestTag(NORMAL_TABS_LIST), waitingTime)
         Log.i(TAG, "verifyNormalTabsList: Trying to verify that the normal tabs list exists")
@@ -339,7 +335,6 @@ class TabDrawerRobot(private val composeTestRule: ComposeTestRule) {
     }
 
     /** Closes a tab when there is only one tab open. */
-    @OptIn(ExperimentalTestApi::class)
     fun closeTab() {
         Log.i(TAG, "closeTab: Waiting until the close tab button exists")
         composeTestRule.waitUntilAtLeastOneExists(hasTestTag(TabsTrayTestTag.TAB_ITEM_CLOSE))
@@ -384,37 +379,7 @@ class TabDrawerRobot(private val composeTestRule: ComposeTestRule) {
         Log.i(TAG, "swipeTabRight: mDevice.waitForIdle() returned")
     }
 
-    /** Creates a collection from the provided [tabTitles]. */
-    fun createCollection(
-        vararg tabTitles: String,
-        collectionName: String,
-        firstCollection: Boolean = true,
-    ) {
-        Log.i(TAG, "createCollection: Trying to click the three dot button")
-        composeTestRule.threeDotButton().performClick()
-        Log.i(TAG, "createCollection: Clicked the three dot button")
-        Log.i(TAG, "createCollection: Trying to click the \"Select tabs\" menu button")
-        composeTestRule.dropdownMenuItemSelectTabs().performClick()
-        Log.i(TAG, "createCollection: Clicked the \"Select tabs\" menu button")
-
-        for (tab in tabTitles) {
-            selectTab(tab, numberOfSelectedTabs = tabTitles.indexOf(tab) + 1)
-        }
-
-        Log.i(TAG, "createCollection: Trying to click the three dot button")
-        composeTestRule.threeDotButton().performClick()
-        Log.i(TAG, "createCollection: Clicked the three dot button")
-
-        clickCollectionsButton(composeTestRule) {
-            if (!firstCollection) {
-                clickAddNewCollection()
-            }
-            typeCollectionNameAndSave(collectionName)
-        }
-    }
-
     /** Selects a tab with [title]. */
-    @OptIn(ExperimentalTestApi::class)
     fun selectTab(title: String, numberOfSelectedTabs: Int = 0) {
         Log.i(TAG, "selectTab: Waiting for $waitingTime ms until the tab with title: $title exists")
         composeTestRule.waitUntilExactlyOneExists(hasText(title), waitingTime)
@@ -643,15 +608,6 @@ class TabDrawerRobot(private val composeTestRule: ComposeTestRule) {
             return BrowserRobot.Transition(composeTestRule)
         }
 
-        fun clickSaveCollection(interact: CollectionRobot.() -> Unit): CollectionRobot.Transition {
-            Log.i(TAG, "clickSaveCollection: Trying to click the collections button")
-            composeTestRule.collectionsButton().performClick()
-            Log.i(TAG, "clickSaveCollection: Clicked collections button")
-
-            CollectionRobot(composeTestRule).interact()
-            return CollectionRobot.Transition(composeTestRule)
-        }
-
         fun clickSelectTabsButton(interact: TabDrawerRobot.() -> Unit): Transition {
             Log.i(TAG, "clickSelectTabsButton: Trying to click the \"Select tabs\" menu button")
             composeTestRule.dropdownMenuItemSelectTabs().performClick()
@@ -685,19 +641,6 @@ class TabDrawerRobot(private val composeTestRule: ComposeTestRule) {
 fun composeTabDrawer(composeTestRule: ComposeTestRule, interact: TabDrawerRobot.() -> Unit): TabDrawerRobot.Transition {
     TabDrawerRobot(composeTestRule).interact()
     return TabDrawerRobot.Transition(composeTestRule)
-}
-
-/** Clicks on the Collections button in the Tabs Tray banner and opens a transition in the [CollectionRobot]. */
-private fun clickCollectionsButton(
-    composeTestRule: ComposeTestRule,
-    interact: CollectionRobot.() -> Unit,
-): CollectionRobot.Transition {
-    Log.i(TAG, "clickCollectionsButton: Trying to click the collections button")
-    composeTestRule.collectionsButton().performClick()
-    Log.i(TAG, "clickCollectionsButton: Clicked the collections button")
-
-    CollectionRobot(composeTestRule).interact()
-    return CollectionRobot.Transition(composeTestRule)
 }
 
 /** Obtains the root Tabs Tray. */
@@ -781,9 +724,6 @@ private fun ComposeTestRule.dropdownMenuItemTabSettings() = onNodeWithTag(TabsTr
 
 /** Obtains the dropdown menu item to share tabs. */
 private fun ComposeTestRule.dropdownMenuItemShare() = onNodeWithTag(TabsTrayTestTag.SHARE_BUTTON)
-
-/** Obtains the Tabs Tray banner collections button. */
-private fun ComposeTestRule.collectionsButton() = onNodeWithTag(TabsTrayTestTag.COLLECTIONS_BUTTON)
 
 /** Obtains the Tabs Tray banner multi selection counter. */
 private fun ComposeTestRule.multiSelectionCounter() = onNodeWithTag(TabsTrayTestTag.SELECTION_COUNTER)

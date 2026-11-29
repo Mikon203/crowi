@@ -20,8 +20,8 @@
  */
 
 /**
- * pdfjsVersion = 6.5.472
- * pdfjsBuild = 1c3fdc259
+ * pdfjsVersion = 7.0.261
+ * pdfjsBuild = 9548d30dd
  */
 
 ;// ./src/shared/util.js
@@ -29,6 +29,7 @@ const isNodeJS = false;
 const BBOX_INIT = [Infinity, Infinity, -Infinity, -Infinity];
 const F32_BBOX_INIT = new Float32Array(BBOX_INIT);
 const FONT_IDENTITY_MATRIX = [0.001, 0, 0, 0.001, 0, 0];
+const TEXT_CONTENT_CHUNK_SIZE = 100;
 const DEFAULT_VERTICAL_ORIGIN_Y = 880;
 const DEFAULT_VERTICAL_ADVANCE = 1000;
 const LINE_FACTOR = 1.35;
@@ -554,8 +555,23 @@ class Util {
       length: 256
     }, (_, i) => i));
   }
-  static transform(m1, m2) {
-    return [m1[0] * m2[0] + m1[2] * m2[1], m1[1] * m2[0] + m1[3] * m2[1], m1[0] * m2[2] + m1[2] * m2[3], m1[1] * m2[2] + m1[3] * m2[3], m1[0] * m2[4] + m1[2] * m2[5] + m1[4], m1[1] * m2[4] + m1[3] * m2[5] + m1[5]];
+  static transform(m1, m2, result) {
+    const a = m1[0] * m2[0] + m1[2] * m2[1];
+    const b = m1[1] * m2[0] + m1[3] * m2[1];
+    const c = m1[0] * m2[2] + m1[2] * m2[3];
+    const d = m1[1] * m2[2] + m1[3] * m2[3];
+    const e = m1[0] * m2[4] + m1[2] * m2[5] + m1[4];
+    const f = m1[1] * m2[4] + m1[3] * m2[5] + m1[5];
+    if (!result) {
+      return [a, b, c, d, e, f];
+    }
+    result[0] = a;
+    result[1] = b;
+    result[2] = c;
+    result[3] = d;
+    result[4] = e;
+    result[5] = f;
+    return result;
   }
   static multiplyByDOMMatrix(m, md) {
     return [m[0] * md.a + m[2] * md.b, m[1] * md.a + m[3] * md.b, m[0] * md.c + m[2] * md.d, m[1] * md.c + m[3] * md.d, m[0] * md.e + m[2] * md.f + m[4], m[1] * md.e + m[3] * md.f + m[5]];
@@ -796,6 +812,12 @@ function _isValidExplicitDest(validRef, validName, dest) {
   }
   return true;
 }
+function noopFn() {}
+function createPromiseCapability() {
+  const pc = Promise.withResolvers();
+  pc.promise.catch(noopFn);
+  return pc;
+}
 const makeArr = () => [];
 const makeMap = () => new Map();
 const makeObj = () => Object.create(null);
@@ -873,51 +895,6 @@ function getCurrentTransformInverse(ctx) {
     f
   } = ctx.getTransform().invertSelf();
   return [a, b, c, d, e, f];
-}
-class OutputScale {
-  constructor() {
-    const {
-      pixelRatio
-    } = OutputScale;
-    this.sx = pixelRatio;
-    this.sy = pixelRatio;
-  }
-  get scaled() {
-    return this.sx !== 1 || this.sy !== 1;
-  }
-  get symmetric() {
-    return this.sx === this.sy;
-  }
-  limitCanvas(width, height, maxPixels, maxDim, capAreaFactor = -1) {
-    let maxAreaScale = Infinity,
-      maxWidthScale = Infinity,
-      maxHeightScale = Infinity;
-    maxPixels = OutputScale.capPixels(maxPixels, capAreaFactor);
-    if (maxPixels > 0) {
-      maxAreaScale = Math.sqrt(maxPixels / (width * height));
-    }
-    if (maxDim !== -1) {
-      maxWidthScale = maxDim / width;
-      maxHeightScale = maxDim / height;
-    }
-    const maxScale = Math.min(maxAreaScale, maxWidthScale, maxHeightScale);
-    if (this.sx > maxScale || this.sy > maxScale) {
-      this.sx = maxScale;
-      this.sy = maxScale;
-      return true;
-    }
-    return false;
-  }
-  static get pixelRatio() {
-    return globalThis.devicePixelRatio || 1;
-  }
-  static capPixels(maxPixels, capAreaFactor) {
-    if (capAreaFactor >= 0) {
-      const winPixels = Math.ceil(window.screen.availWidth * window.screen.availHeight * this.pixelRatio ** 2 * (1 + capAreaFactor / 100));
-      return maxPixels > 0 ? Math.min(maxPixels, winPixels) : winPixels;
-    }
-    return maxPixels;
-  }
 }
 function applyOpacity(color, opacity) {
   opacity = MathClamp(opacity ?? 1, 0, 1);
@@ -1373,7 +1350,7 @@ class XfaLayer {
           }
       }
     }
-    if (isHTMLAnchorElement) {
+    if (isHTMLAnchorElement && attributes.href) {
       linkService?.addLinkAttributes(html, attributes.href, attributes.newWindow);
     }
     if (storage && attributes.dataId) {
@@ -2052,7 +2029,7 @@ class FloatingToolbar {
 }
 
 ;// ./src/shared/internal_evt.js
-const INTERNAL_EVT = "04764f19-0fc1-4bbe-a75d-c1c20893f918";
+const INTERNAL_EVT = "a3617efd-1c8e-46a7-9225-15ffd26c30b0";
 const internalOpt = Object.freeze({
   internal: INTERNAL_EVT
 });
@@ -2236,16 +2213,22 @@ class ImageManager {
     }
     return this.getFromUrl(data.url);
   }
-  getFromCanvas(id, canvas) {
+  getFromCanvas(id, canvas, rotation = 0) {
     this.#cache ||= new Map();
     let data = this.#cache.get(id);
     if (data?.bitmap) {
       data.refCounter += 1;
       return data;
     }
-    const offscreen = new OffscreenCanvas(canvas.width, canvas.height);
+    const {
+      width,
+      height
+    } = canvas;
+    const offscreen = rotation % 180 === 0 ? new OffscreenCanvas(width, height) : new OffscreenCanvas(height, width);
     const ctx = offscreen.getContext("2d");
-    ctx.drawImage(canvas, 0, 0);
+    ctx.translate(offscreen.width / 2, offscreen.height / 2);
+    ctx.rotate(rotation * Math.PI / 180);
+    ctx.drawImage(canvas, -width / 2, -height / 2);
     data = {
       bitmap: offscreen.transferToImageBitmap(),
       id: `image_${this.#baseId}_${this.#id++}`,
@@ -2637,7 +2620,7 @@ class AnnotationEditorUIManager {
       checker: arrowChecker
     }]]));
   }
-  constructor(container, viewer, viewerAlert, altTextManager, commentManager, signatureManager, eventBus, pdfDocument, pageColors, highlightColors, enableHighlightFloatingButton, enableUpdatedAddImage, enableNewAltTextWhenAddingImage, mlManager, editorUndoBar, supportsPinchToZoom, keepToolbarInPage) {
+  constructor(container, viewer, viewerAlert, altTextManager, commentManager, signatureManager, eventBus, pdfDocument, pageColors, highlightColors, enableHighlightFloatingButton, enableUpdatedAddImage, enableNewAltTextWhenAddingImage, mlManager, editorUndoBar, supportsPinchToZoom, keepToolbarInPage, useButtonRoleForUnselectedSignatures) {
     const signal = this._signal = this.#abortController.signal;
     this.#container = container;
     this.#viewer = viewer;
@@ -2692,6 +2675,7 @@ class AnnotationEditorUIManager {
     this._editorUndoBar = editorUndoBar || null;
     this._supportsPinchToZoom = supportsPinchToZoom !== false;
     this._keepToolbarInPage = keepToolbarInPage === true;
+    this._useButtonRoleForUnselectedSignatures = useButtonRoleForUnselectedSignatures === true;
     commentManager?.setSidebarUiManager(this);
   }
   destroy() {
@@ -2854,7 +2838,7 @@ class AnnotationEditorUIManager {
     const {
       resolve,
       promise
-    } = Promise.withResolvers();
+    } = createPromiseCapability();
     const onEditorsRendered = evt => {
       if (evt.pageNumber === pageNumber) {
         this._eventBus.off("editorsrendered", onEditorsRendered);
@@ -3543,7 +3527,7 @@ class AnnotationEditorUIManager {
         return;
       }
     }
-    this.#updateModeCapability = Promise.withResolvers();
+    this.#updateModeCapability = createPromiseCapability();
     this.#currentDrawingSession?.commitOrRemove();
     if (this.#mode === AnnotationEditorType.POPUP) {
       this.#commentManager?.hideSidebar();
@@ -4763,6 +4747,53 @@ class Comment {
   }
 }
 
+;// ./src/display/output_scale.js
+class OutputScale {
+  constructor() {
+    const {
+      pixelRatio
+    } = OutputScale;
+    this.sx = pixelRatio;
+    this.sy = pixelRatio;
+  }
+  get scaled() {
+    return this.sx !== 1 || this.sy !== 1;
+  }
+  get symmetric() {
+    return this.sx === this.sy;
+  }
+  limitCanvas(width, height, maxPixels, maxDim, capAreaFactor = -1) {
+    let maxAreaScale = Infinity,
+      maxWidthScale = Infinity,
+      maxHeightScale = Infinity;
+    maxPixels = OutputScale.capPixels(maxPixels, capAreaFactor);
+    if (maxPixels > 0) {
+      maxAreaScale = Math.sqrt(maxPixels / (width * height));
+    }
+    if (maxDim > 0) {
+      maxWidthScale = maxDim / width;
+      maxHeightScale = maxDim / height;
+    }
+    const maxScale = Math.min(maxAreaScale, maxWidthScale, maxHeightScale);
+    if (this.sx > maxScale || this.sy > maxScale) {
+      this.sx = maxScale;
+      this.sy = maxScale;
+      return true;
+    }
+    return false;
+  }
+  static get pixelRatio() {
+    return globalThis.devicePixelRatio || 1;
+  }
+  static capPixels(maxPixels, capAreaFactor) {
+    if (capAreaFactor >= 0) {
+      const winPixels = Math.ceil(window.screen.availWidth * window.screen.availHeight * this.pixelRatio ** 2 * (1 + capAreaFactor / 100));
+      return maxPixels > 0 ? Math.min(maxPixels, winPixels) : winPixels;
+    }
+    return maxPixels;
+  }
+}
+
 ;// ./src/display/touch_manager.js
 
 
@@ -5369,8 +5400,9 @@ class AnnotationEditor {
       const {
         x,
         y
-      } = this.div.getBoundingClientRect();
-      if (this.parent.findNewParent(this, x, y)) {
+      } = div.getBoundingClientRect();
+      const [dx, dy] = this.pageTranslationToScreen(tx, ty);
+      if (this.parent.findNewParent(this, x + dx, y + dy)) {
         this.x -= Math.floor(this.x);
         this.y -= Math.floor(this.y);
       }
@@ -5419,12 +5451,7 @@ class AnnotationEditor {
     return true;
   }
   fixAndSetPosition(rotation = this.rotation) {
-    const {
-      div: {
-        style
-      },
-      pageDimensions: [pageWidth, pageHeight]
-    } = this;
+    const [pageWidth, pageHeight] = this.pageDimensions;
     let {
       x,
       y,
@@ -5478,13 +5505,17 @@ class AnnotationEditor {
           break;
       }
     }
-    this.x = x = (x - tx) / pageWidth;
-    this.y = y = (y - ty) / pageHeight;
+    this.x = (x - tx) / pageWidth;
+    this.y = (y - ty) / pageHeight;
+    this.setPosition();
+  }
+  setPosition() {
+    const {
+      style
+    } = this.div;
     const [bx, by] = this.getBaseTranslation();
-    x += bx;
-    y += by;
-    style.left = `${(100 * x).toFixed(2)}%`;
-    style.top = `${(100 * y).toFixed(2)}%`;
+    style.left = `${(100 * (this.x + bx)).toFixed(2)}%`;
+    style.top = `${(100 * (this.y + by)).toFixed(2)}%`;
     this.moveInDOM();
   }
   static #rotatePoint(x, y, angle) {
@@ -5563,6 +5594,8 @@ class AnnotationEditor {
       this.#resizersDiv.append(div);
       div.classList.add("resizer", name);
       div.setAttribute("data-resizer-name", name);
+      div.setAttribute("role", "spinbutton");
+      div.setAttribute("data-l10n-id", AnnotationEditor._l10nResizer[name]);
       div.addEventListener("pointerdown", this.#resizerPointerdown.bind(this, name), {
         signal
       });
@@ -6464,7 +6497,6 @@ class AnnotationEditor {
       const signal = this._uiManager._signal;
       for (const div of this.#allResizerDivs) {
         const name = div.getAttribute("data-resizer-name");
-        div.setAttribute("role", "spinbutton");
         div.addEventListener("keydown", boundResizerKeydown, {
           signal
         });
@@ -6474,7 +6506,6 @@ class AnnotationEditor {
         div.addEventListener("focus", this.#resizerFocus.bind(this, name), {
           signal
         });
-        div.setAttribute("data-l10n-id", AnnotationEditor._l10nResizer[name]);
       }
     }
     const first = this.#allResizerDivs[0];
@@ -7434,7 +7465,6 @@ const StreamKind = {
   PULL_COMPLETE: 7,
   START_COMPLETE: 8
 };
-function onFn() {}
 function wrapReason(ex) {
   if (ex instanceof AbortException || ex instanceof InvalidPDFException || ex instanceof PasswordException || ex instanceof ResponseException || ex instanceof UnknownErrorException) {
     return ex;
@@ -7554,7 +7584,7 @@ class MessageHandler {
   }
   sendWithPromise(actionName, data, transfers) {
     const callbackId = this.#callbackId++,
-      capability = Promise.withResolvers();
+      capability = createPromiseCapability();
     this.#callbackCapabilities.set(callbackId, capability);
     try {
       this.#comObj.postMessage({
@@ -7576,7 +7606,7 @@ class MessageHandler {
       comObj = this.#comObj;
     return new ReadableStream({
       start: controller => {
-        const startCapability = Promise.withResolvers();
+        const startCapability = createPromiseCapability();
         this.#streamControllers.set(streamId, {
           controller,
           startCall: startCapability,
@@ -7595,7 +7625,7 @@ class MessageHandler {
         return startCapability.promise;
       },
       pull: controller => {
-        const pullCapability = Promise.withResolvers();
+        const pullCapability = createPromiseCapability();
         this.#streamControllers.get(streamId).pullCall = pullCapability;
         comObj.postMessage({
           sourceName,
@@ -7608,7 +7638,7 @@ class MessageHandler {
       },
       cancel: reason => {
         assert(reason instanceof Error, "cancel must have a valid reason");
-        const cancelCapability = Promise.withResolvers();
+        const cancelCapability = createPromiseCapability();
         this.#streamControllers.get(streamId).cancelCall = cancelCapability;
         this.#streamControllers.get(streamId).isClosed = true;
         comObj.postMessage({
@@ -7637,7 +7667,7 @@ class MessageHandler {
         const lastDesiredSize = this.desiredSize;
         this.desiredSize -= size;
         if (lastDesiredSize > 0 && this.desiredSize <= 0) {
-          this.sinkCapability = Promise.withResolvers();
+          this.sinkCapability = createPromiseCapability();
           this.ready = this.sinkCapability.promise;
         }
         comObj.postMessage({
@@ -7674,7 +7704,7 @@ class MessageHandler {
           reason: wrapReason(reason)
         });
       },
-      sinkCapability: Promise.withResolvers(),
+      sinkCapability: createPromiseCapability(),
       onPull: null,
       onCancel: null,
       isCancelled: false,
@@ -7739,7 +7769,7 @@ class MessageHandler {
           streamSink.sinkCapability.resolve();
         }
         streamSink.desiredSize = data.desiredSize;
-        Promise.try(streamSink.onPull || onFn).then(() => {
+        Promise.try(streamSink.onPull || noopFn).then(() => {
           comObj.postMessage({
             sourceName,
             targetName,
@@ -7791,7 +7821,7 @@ class MessageHandler {
           break;
         }
         const dataReason = wrapReason(data.reason);
-        Promise.try(streamSink.onCancel || onFn, dataReason).then(() => {
+        Promise.try(streamSink.onCancel || noopFn, dataReason).then(() => {
           comObj.postMessage({
             sourceName,
             targetName,
@@ -7823,9 +7853,6 @@ class MessageHandler {
   destroy() {
     this.#messageAC?.abort();
     this.#messageAC = null;
-  }
-  get destroyed() {
-    return !this.#messageAC;
   }
 }
 
@@ -9438,6 +9465,7 @@ class CanvasExtraState {
   strokeAlpha = 1;
   lineWidth = 1;
   activeSMask = null;
+  blendMode = "source-over";
   transferMaps = "none";
   transferMapsFallback = null;
   minMax = F32_BBOX_INIT.slice();
@@ -9673,7 +9701,7 @@ class CanvasGraphics {
   constructor(canvasCtx, commonObjs, objs, canvasFactory, filterFactory, {
     optionalContentConfig,
     markedContentStack = null,
-    pixelRatio = OutputScale.pixelRatio
+    pixelRatio
   }, annotationCanvasMap, pageColors, dependencyTracker, imagesTracker) {
     this.ctx = canvasCtx;
     this.current = new CanvasExtraState(this.ctx.canvas.width, this.ctx.canvas.height);
@@ -10102,16 +10130,16 @@ class CanvasGraphics {
           break;
         case "BM":
           this.dependencyTracker?.recordSimpleData("globalCompositeOperation", opIdx);
-          this.ctx.globalCompositeOperation = value;
+          this.current.blendMode = value;
+          if (!this.inSMaskMode) {
+            this.ctx.globalCompositeOperation = value;
+          }
           break;
         case "SMask":
           this.dependencyTracker?.recordSimpleData("SMask", opIdx);
           this.current.activeSMask = value ? this.tempSMask : null;
-          if (this.current.activeSMask) {
-            this.current.activeSMask.blendMode = this.ctx.globalCompositeOperation;
-          }
           this.tempSMask = null;
-          this.checkSMaskState(opIdx);
+          this.checkSMaskState();
           break;
         case "TR":
           {
@@ -10158,14 +10186,18 @@ class CanvasGraphics {
     this._clearPreparedSMask();
     this._prepareSMaskCanvas(smask);
   }
-  checkSMaskState(opIdx) {
-    const inSMaskMode = this.inSMaskMode;
-    if (this.current.activeSMask && !inSMaskMode) {
-      this.beginSMaskMode(opIdx);
-    } else if (!this.current.activeSMask && inSMaskMode) {
-      this.endSMaskMode();
-    } else if (this.current.activeSMask && inSMaskMode) {
-      this._ensurePreparedSMask(this.current.activeSMask);
+  checkSMaskState() {
+    const {
+      activeSMask
+    } = this.current;
+    if (!activeSMask) {
+      if (this.inSMaskMode) {
+        this.endSMaskMode();
+      }
+    } else if (this.inSMaskMode) {
+      this._ensurePreparedSMask(activeSMask);
+    } else {
+      this.beginSMaskMode();
     }
   }
   _prepareSMaskCanvas(smask) {
@@ -10264,7 +10296,7 @@ class CanvasGraphics {
     this.canvasFactory.destroy(srcEntry);
     return preparedEntry;
   }
-  beginSMaskMode(opIdx) {
+  beginSMaskMode() {
     if (this.inSMaskMode) {
       throw new Error("beginSMaskMode called while already in smask mode");
     }
@@ -10280,7 +10312,7 @@ class CanvasGraphics {
     copyCtxState(this.suspendedCtx, ctx);
     mirrorContextOperations(ctx, this.suspendedCtx);
     this._ensurePreparedSMask(this.current.activeSMask);
-    this.setGState(opIdx, [["BM", "source-over"]]);
+    ctx.globalCompositeOperation = "source-over";
   }
   endSMaskMode() {
     if (!this.inSMaskMode) {
@@ -10289,6 +10321,7 @@ class CanvasGraphics {
     this.ctx._removeMirroring();
     copyCtxState(this.ctx, this.suspendedCtx);
     this.ctx = this.suspendedCtx;
+    this.ctx.globalCompositeOperation = this.current.blendMode;
     this.suspendedCtx = null;
     this.canvasFactory.destroy(this.smaskScratchCanvas);
     this.smaskScratchCanvas = null;
@@ -10540,7 +10573,7 @@ class CanvasGraphics {
     }
     ctx.save();
     ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = smask.blendMode || "source-over";
+    ctx.globalCompositeOperation = this.current.blendMode;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(layerCtx.canvas, layerOffsetX, layerOffsetY, layerWidth, layerHeight, layerOffsetX, layerOffsetY, layerWidth, layerHeight);
     ctx.restore();
@@ -10602,19 +10635,22 @@ class CanvasGraphics {
     this.ctx.restore();
     if (this.inSMaskMode) {
       copyCtxState(this.suspendedCtx, this.ctx);
+      this.ctx.globalCompositeOperation = "source-over";
       this.ctx.setTransform(this.suspendedCtx.getTransform());
     }
-    this.checkSMaskState(opIdx);
+    this.checkSMaskState();
     this.pendingClip = null;
     this._cachedScaleForStroking[0] = -1;
   }
   resetGraphicsState() {
     const {
+      blendMode,
       clipBox,
       transferMaps,
       transferMapsFallback
     } = this.current;
     const current = this.current = new CanvasExtraState(0, 0);
+    current.blendMode = blendMode;
     current.clipBox = clipBox;
     current.transferMaps = transferMaps;
     current.transferMapsFallback = transferMapsFallback;
@@ -11356,9 +11392,6 @@ class CanvasGraphics {
     unreachable("Should not call beginImageData");
   }
   paintFormXObjectBegin(opIdx, matrix, bbox) {
-    if (!this.contentVisible) {
-      return;
-    }
     this.save(opIdx);
     this.baseTransformStack.push(this.baseTransform);
     if (matrix) {
@@ -11376,9 +11409,6 @@ class CanvasGraphics {
     }
   }
   paintFormXObjectEnd(opIdx) {
-    if (!this.contentVisible) {
-      return;
-    }
     this.restore(opIdx);
     this.baseTransform = this.baseTransformStack.pop();
   }
@@ -11449,9 +11479,8 @@ class CanvasGraphics {
     }
     groupCtx.translate(-offsetX, -offsetY);
     groupCtx.transform(...currentTransform);
-    const needsBackdropCopy = !group.isolated && !group.smask && group.needsIsolation;
-    const replaceBackdrop = needsBackdropCopy && !inSMaskMode && savedKnockoutLevel === 0 && !group.knockout && !group.isGray && group.hasSoftMask && currentCtx.globalAlpha === 1 && currentCtx.globalCompositeOperation === "source-over" && this.current.transferMaps === "none" && !this.current.transferMapsFallback;
-    if (needsBackdropCopy && (inSMaskMode || replaceBackdrop)) {
+    const copyBackdrop = !group.isolated && !group.smask && group.needsIsolation && (inSMaskMode || savedKnockoutLevel === 0 && !group.knockout && !group.isGray && currentCtx.globalCompositeOperation === "source-over" && this.current.transferMaps === "none" && !this.current.transferMapsFallback);
+    if (copyBackdrop) {
       groupCtx.save();
       groupCtx.setTransform(1, 0, 0, 1, 0, 0);
       groupCtx.drawImage(currentCtx.canvas, -offsetX, -offsetY);
@@ -11495,7 +11524,7 @@ class CanvasGraphics {
       offsetX,
       offsetY,
       hasInnerBackdrop,
-      replaceBackdrop,
+      replaceBackdrop: copyBackdrop && !inSMaskMode,
       knockoutMaskEntry,
       knockoutTempEntry: null,
       knockoutBackdropEntry: null
@@ -11589,10 +11618,21 @@ class CanvasGraphics {
         }
       } else {
         if (groupMeta.replaceBackdrop) {
+          const {
+            width,
+            height
+          } = groupCtx.canvas;
           const clip = new Path2D();
-          clip.rect(0, 0, groupCtx.canvas.width, groupCtx.canvas.height);
+          clip.rect(0, 0, width, height);
           this.ctx.clip(clip);
-          this.ctx.globalCompositeOperation = "copy";
+          if (this.ctx.globalAlpha === 1) {
+            this.ctx.globalCompositeOperation = "copy";
+          } else {
+            this.ctx.globalCompositeOperation = "destination-out";
+            this.ctx.fillStyle = "#000";
+            this.ctx.fillRect(0, 0, width, height);
+            this.ctx.globalCompositeOperation = "lighter";
+          }
         }
         this.ctx.drawImage(groupCtx.canvas, 0, 0);
       }
@@ -12637,7 +12677,7 @@ function serializeFontFamily(fontFamily) {
 
 class FontLoader {
   #nativeFontFaces = new Set();
-  #systemFonts = new Set();
+  #systemFonts = new Map();
   #styleSheet = null;
   constructor({
     ownerDocument = globalThis.document,
@@ -12653,6 +12693,15 @@ class FontLoader {
   removeNativeFontFace(nativeFontFace) {
     this.#nativeFontFaces.delete(nativeFontFace);
     this._document.fonts.delete(nativeFontFace);
+  }
+  static async loadBinaryFontFace(fontSet, fontFace) {
+    fontSet.add(fontFace);
+    try {
+      await fontFace.loaded;
+    } catch (reason) {
+      fontSet.delete(fontFace);
+      throw reason;
+    }
   }
   insertRule(rule) {
     const styleSheet = this.#getStyleSheet();
@@ -12697,49 +12746,87 @@ class FontLoader {
     this.styleElement?.remove();
     this.styleElement = null;
   }
-  async loadSystemFont({
+  #systemFont(info, probe = false) {
+    const family = probe ? `${info.loadedName}_probe` : info.loadedName;
+    return this.#systemFonts.getOrInsertComputed(family, () => {
+      const face = new FontFace(family, info.src, probe ? {
+        ...info.style,
+        sizeAdjust: "0%"
+      } : info.style);
+      if (!probe) {
+        this.addNativeFontFace(face);
+      }
+      const entry = {
+        loaded: face.load().catch(() => {
+          if (this.#systemFonts.get(family) === entry) {
+            this.#systemFonts.delete(family);
+            if (!probe) {
+              this.removeNativeFontFace(face);
+              warn(`Cannot load system font: ${info.baseFontName}, installing it could help to improve PDF rendering.`);
+            }
+          }
+          return null;
+        })
+      };
+      return entry;
+    });
+  }
+  async #loadSystemFont({
     systemFontInfo: info,
     disableFontFace,
     _inspectFont
   }) {
-    if (!info || this.#systemFonts.has(info.loadedName)) {
-      return;
+    assert(!disableFontFace, "Cannot load a disabled system font.");
+    const entry = this.#systemFont(info);
+    if ((await entry.loaded) && _inspectFont && !entry.inspected) {
+      entry.inspected = true;
+      _inspectFont(info);
     }
-    assert(!disableFontFace, "loadSystemFont shouldn't be called when `disableFontFace` is set.");
-    if (this.isFontLoadingAPISupported) {
-      const {
-        loadedName,
-        src,
-        style
-      } = info;
-      const fontFace = new FontFace(loadedName, src, style);
-      this.addNativeFontFace(fontFace);
-      try {
-        await fontFace.load();
-        this.#systemFonts.add(loadedName);
-        _inspectFont?.(info);
-      } catch {
-        warn(`Cannot load system font: ${info.baseFontName}, installing it could help to improve PDF rendering.`);
-        this.removeNativeFontFace(fontFace);
+  }
+  async hasSystemFontGlyphs({
+    systemFontInfo: info,
+    codePoints
+  }) {
+    if (!this.isFontLoadingAPISupported) {
+      return false;
+    }
+    try {
+      const rendering = this.#systemFont(info);
+      const probe = this.#systemFont(info, true);
+      const [face, probeFace] = await Promise.all([rendering.loaded, probe.loaded]);
+      if (!face || probeFace?.sizeAdjust !== "0%") {
+        return false;
       }
-      return;
+      const coverage = probe.coverage ??= new Map();
+      const ctx = this._document.createElement("canvas").getContext("2d");
+      const fallback = this._document.createElement("canvas").getContext("2d");
+      fallback.font = "16px sans-serif";
+      function measure(cp) {
+        const char = String.fromCodePoint(cp);
+        return /\p{Cc}/u.test(char) || cp === 0xf8ff || ctx.measureText(char).width === 0 && fallback.measureText(char).width > 0;
+      }
+      this._document.fonts.add(probeFace);
+      try {
+        ctx.font = `16px "${probeFace.family}", sans-serif`;
+        return codePoints.every(cp => coverage.getOrInsertComputed(cp, measure));
+      } finally {
+        this._document.fonts.delete(probeFace);
+      }
+    } catch {
+      return false;
     }
-    unreachable("Not implemented: loadSystemFont without the Font Loading API.");
   }
   async #loadFontFace(font) {
-    if (!this.isFontLoadingAPISupported) {
-      return;
-    }
     const fontFace = font.createNativeFontFace();
     if (!fontFace) {
       return;
     }
-    this.addNativeFontFace(fontFace);
+    this.#nativeFontFaces.add(fontFace);
     try {
-      await fontFace.loaded;
+      await FontLoader.loadBinaryFontFace(this._document.fonts, fontFace);
     } catch (ex) {
       warn(`Failed to load font '${fontFace.family}': '${ex}'.`);
-      this.removeNativeFontFace(fontFace);
+      this.#nativeFontFaces.delete(fontFace);
       if (!font.missingFile) {
         font.disableFontFace = true;
         throw ex;
@@ -12751,12 +12838,12 @@ class FontLoader {
       return;
     }
     font.attached = true;
-    if (font.systemFontInfo) {
-      await Promise.all([this.loadSystemFont(font), this.#loadFontFace(font)]);
-      return;
-    }
     if (this.isFontLoadingAPISupported) {
-      await this.#loadFontFace(font);
+      if (font.systemFontInfo) {
+        await Promise.all([this.#loadSystemFont(font), this.#loadFontFace(font)]);
+      } else {
+        await this.#loadFontFace(font);
+      }
       return;
     }
     const rule = font.createFontFaceRule();
@@ -13310,9 +13397,10 @@ class FontPathInfo {
 }
 
 ;// ./src/display/pdf_objects.js
+
 const INITIAL_DATA = Symbol("INITIAL_DATA");
 const dataObj = () => ({
-  ...Promise.withResolvers(),
+  ...createPromiseCapability(),
   data: INITIAL_DATA
 });
 class PDFObjects {
@@ -13354,7 +13442,6 @@ class PDFObjects {
     if (obj.data !== INITIAL_DATA) {
       return;
     }
-    obj.promise.catch(() => {});
     obj.reject(reason);
   }
   clear() {
@@ -14057,7 +14144,7 @@ class BasePDFStreamReader {
   onProgress = null;
   _contentLength = 0;
   _filename = null;
-  _headersCapability = Promise.withResolvers();
+  _headersCapability = createPromiseCapability();
   _isRangeSupported = false;
   _isStreamingSupported = false;
   _loaded = 0;
@@ -14250,7 +14337,7 @@ class PDFDataTransportStreamReader extends BasePDFStreamReader {
         done: true
       };
     }
-    const capability = Promise.withResolvers();
+    const capability = createPromiseCapability();
     this._requests.push(capability);
     return capability.promise;
   }
@@ -14308,7 +14395,7 @@ class PDFDataTransportStreamRangeReader extends BasePDFStreamRangeReader {
         done: true
       };
     }
-    const capability = Promise.withResolvers();
+    const capability = createPromiseCapability();
     this._requests.push(capability);
     return capability.promise;
   }
@@ -14512,7 +14599,7 @@ class WorkerRenderTask {
   }
 }
 class RendererWorker {
-  #capability = Promise.withResolvers();
+  #capability = createPromiseCapability();
   #enableHWA;
   #enableWebGPU;
   #messageHandler = null;
@@ -14655,7 +14742,7 @@ class RendererWorker {
         terminateEarly("TypedArray transfer test failed.");
         return;
       }
-      const apiVersion = "6.5.472";
+      const apiVersion = "7.0.261";
       if (apiVersion !== data.workerVersion) {
         terminateEarly(`The API version "${apiVersion}" does not match the Worker version "${data.workerVersion}".`);
         return;
@@ -14737,7 +14824,7 @@ class RendererWorker {
       promise,
       resolve,
       reject
-    } = Promise.withResolvers();
+    } = createPromiseCapability();
     this.#pendingRequests.add(reject);
     handler.sendWithPromise(action, data).then(resolve, reject);
     return promise.finally(() => {
@@ -14836,16 +14923,21 @@ class RendererWorker {
 
 
 
+
 const MAX_TEXT_DIVS_TO_RENDER = 100000;
 const DEFAULT_FONT_SIZE = 30;
+const TX = new Float32Array(6);
 class TextLayer {
-  #capability = Promise.withResolvers();
+  #capability = createPromiseCapability();
   #container = null;
   #disableProcessItems = false;
   #fontInspectorEnabled = !!globalThis.FontInspector?.enabled;
+  #fonts = new Map();
   #imagesHandler = null;
   #lang = null;
   #layoutTextParams = null;
+  #hasTextLayerFonts = false;
+  #ownerDocument;
   #pageHeight = 0;
   #pageWidth = 0;
   #pixelRatio = OutputScale.pixelRatio;
@@ -14858,9 +14950,9 @@ class TextLayer {
   #textContentSource = null;
   #textDivs = [];
   #transform = null;
-  static #ascentCache = new Map();
   static #canvasContexts = new Map();
   static #canvasCtxFonts = new WeakMap();
+  static #fontCache = new WeakMap();
   static #minFontSize = null;
   static #pendingTextLayers = new Set();
   constructor({
@@ -14875,6 +14967,7 @@ class TextLayer {
       throw new Error('No "textContentSource" parameter specified.');
     }
     this.#container = this.#rootContainer = container;
+    this.#ownerDocument = container.ownerDocument || globalThis.document;
     this.#imagesHandler = images;
     this.#scale = viewport.scale * this.#pixelRatio;
     this.#rotation = viewport.rotation;
@@ -14889,7 +14982,7 @@ class TextLayer {
       pageX,
       pageY
     } = viewport.rawDims;
-    this.#transform = [1, 0, 0, -1, -pageX, pageY + pageHeight];
+    this.#transform = new Float32Array([1, 0, 0, -1, -pageX, pageY + pageHeight]);
     this.#pageWidth = pageWidth;
     this.#pageHeight = pageHeight;
     TextLayer.#ensureMinFontSizeComputed();
@@ -14899,7 +14992,7 @@ class TextLayer {
       TextLayer.#pendingTextLayers.delete(this);
       this.#layoutTextParams = null;
       this.#styleCache = null;
-    }).catch(() => {});
+    }).catch(noopFn);
   }
   static get fontFamilyMap() {
     const {
@@ -14908,28 +15001,45 @@ class TextLayer {
     } = FeatureTest.platform;
     return shadow(this, "fontFamilyMap", new Map([["sans-serif", `${isWindows && isFirefox ? "Calibri, " : ""}sans-serif`], ["monospace", `${isWindows && isFirefox ? "Lucida Console, " : ""}monospace`]]));
   }
-  render() {
+  async render() {
     if (this.#imagesHandler) {
       this.#container.append(this.#imagesHandler.render());
     }
-    const pump = () => {
-      this.#reader.read().then(({
-        value,
-        done
-      }) => {
+    this.#reader = this.#textContentSource.getReader();
+    TextLayer.#pendingTextLayers.add(this);
+    try {
+      while (this.#reader) {
+        const {
+          value,
+          done
+        } = await this.#reader.read();
+        if (!this.#reader) {
+          break;
+        }
         if (done) {
           this.#capability.resolve();
-          return;
+          break;
         }
         this.#lang ??= value.lang;
         Object.assign(this.#styleCache, value.styles);
+        const fontsPromise = this.#loadFonts(value.styles);
+        if (fontsPromise) {
+          await Promise.race([fontsPromise, this.#capability.promise]);
+          if (!this.#reader) {
+            break;
+          }
+          if (!this.#hasTextLayerFonts && this.#fonts.values().some(({
+            fontFace
+          }) => fontFace.status === "loaded")) {
+            this.#hasTextLayerFonts = true;
+            this.#rootContainer.classList.add("textLayerFonts");
+          }
+        }
         this.#processItems(value.items);
-        pump();
-      }, this.#capability.reject);
-    };
-    this.#reader = this.#textContentSource.getReader();
-    TextLayer.#pendingTextLayers.add(this);
-    pump();
+      }
+    } catch (reason) {
+      this.#capability.reject(reason);
+    }
     return this.#capability.promise;
   }
   update({
@@ -14950,9 +15060,53 @@ class TextLayer {
   }
   cancel() {
     const abortEx = new AbortException("TextLayer task cancelled.");
-    this.#reader?.cancel(abortEx).catch(() => {});
+    this.#reader?.cancel(abortEx).catch(noopFn);
     this.#reader = null;
     this.#capability.reject(abortEx);
+    const fontSet = this.#ownerDocument.fonts;
+    const fontCache = TextLayer.#fontCache.get(fontSet);
+    for (const [name, font] of this.#fonts) {
+      if (--font.count === 0) {
+        fontSet.delete(font.fontFace);
+        fontCache.delete(name);
+      }
+    }
+    this.#fonts.clear();
+    this.#rootContainer.classList.remove("textLayerFonts");
+  }
+  #loadFonts(styles) {
+    const fontSet = this.#ownerDocument.fonts;
+    if (!fontSet || typeof FontFace === "undefined") {
+      return null;
+    }
+    const promises = [];
+    let fontCache;
+    for (const {
+      textLayerFont
+    } of Object.values(styles)) {
+      if (!textLayerFont || this.#fonts.has(textLayerFont.name)) {
+        continue;
+      }
+      fontCache ??= TextLayer.#fontCache.getOrInsertComputed(fontSet, makeMap);
+      const {
+        name,
+        data
+      } = textLayerFont;
+      const font = fontCache.getOrInsertComputed(name, () => {
+        const fontFace = new FontFace(name, data);
+        return {
+          fontFace,
+          count: 0,
+          promise: FontLoader.loadBinaryFontFace(fontSet, fontFace).catch(reason => {
+            warn(`Cannot load the text layer font "${name}": "${reason}".`);
+          })
+        };
+      });
+      this.#fonts.set(name, font);
+      font.count++;
+      promises.push(font.promise);
+    }
+    return promises.length ? Promise.all(promises) : null;
   }
   get textDivs() {
     return this.#textDivs;
@@ -14964,7 +15118,7 @@ class TextLayer {
     if (this.#disableProcessItems) {
       return;
     }
-    this.#layoutTextParams.ctx ??= TextLayer.#getCtx(this.#lang);
+    this.#layoutTextParams.ctx ??= TextLayer.#getCtx(this.#ownerDocument, this.#lang);
     const textDivs = this.#textDivs,
       textContentItemsStr = this.#textContentItemsStr;
     for (const item of items) {
@@ -14976,7 +15130,7 @@ class TextLayer {
       if (item.str === undefined) {
         if (item.type === "beginMarkedContentProps" || item.type === "beginMarkedContent") {
           const parent = this.#container;
-          this.#container = document.createElement("span");
+          this.#container = this.#ownerDocument.createElement("span");
           this.#container.classList.add("markedContent");
           if (item.id) {
             this.#container.setAttribute("id", item.id);
@@ -14995,32 +15149,49 @@ class TextLayer {
     }
   }
   #appendText(geom) {
-    const textDiv = document.createElement("span");
+    const textDiv = this.#ownerDocument.createElement("span");
+    const isSpace = geom.str === " ";
     const textDivProperties = {
       angle: 0,
       canvasWidth: 0,
       hasText: geom.str !== "",
       hasEOL: geom.hasEOL,
-      fontSize: 0
+      fontSize: 0,
+      fontAdvance: 0,
+      scaleX: 1
     };
     this.#textDivs.push(textDiv);
-    const tx = Util.transform(this.#transform, geom.transform);
-    let angle = Math.atan2(tx[1], tx[0]);
+    Util.transform(this.#transform, geom.transform, TX);
+    let angle = Math.atan2(TX[1], TX[0]);
     const style = this.#styleCache[geom.fontName];
     if (style.vertical) {
       angle += Math.PI / 2;
     }
-    let fontFamily = this.#fontInspectorEnabled && style.fontSubstitution || style.fontFamily;
-    fontFamily = TextLayer.fontFamilyMap.get(fontFamily) || fontFamily;
-    const fontHeight = Math.hypot(tx[2], tx[3]);
-    const fontAscent = fontHeight * TextLayer.#getAscent(fontFamily, style, this.#lang);
+    const {
+      textLayerFont
+    } = style;
+    let fontFamily,
+      ascent,
+      advanceScale = 1;
+    const hasTextLayerFont = textLayerFont && this.#fonts.get(textLayerFont.name)?.fontFace.status === "loaded";
+    if (hasTextLayerFont) {
+      fontFamily = textLayerFont.name;
+      ascent = textLayerFont.ascent;
+      advanceScale = textLayerFont.advanceScale;
+      textDivProperties.fontAdvance = (geom.textLayerAdvance ?? 0) / advanceScale;
+    } else {
+      fontFamily = this.#fontInspectorEnabled && style.fontSubstitution || style.fontFamily;
+      fontFamily = TextLayer.fontFamilyMap.get(fontFamily) || fontFamily;
+    }
+    const fontHeight = Math.hypot(TX[2], TX[3]);
+    const fontAscent = fontHeight * (ascent ?? TextLayer.#getAscent(fontFamily, style, this.#layoutTextParams.ctx));
     let left, top;
     if (angle === 0) {
-      left = tx[4];
-      top = tx[5] - fontAscent;
+      left = TX[4];
+      top = TX[5] - fontAscent;
     } else {
-      left = tx[4] + fontAscent * Math.sin(angle);
-      top = tx[5] - fontAscent * Math.cos(angle);
+      left = TX[4] + fontAscent * Math.sin(angle);
+      top = TX[5] - fontAscent * Math.cos(angle);
     }
     const divStyle = textDiv.style;
     divStyle.left = `${(100 * left / this.#pageWidth).toFixed(3)}%`;
@@ -15038,18 +15209,19 @@ class TextLayer {
     if (angle !== 0) {
       textDivProperties.angle = angle * (180 / Math.PI);
     }
-    let shouldScaleText = false;
-    if (geom.str.length > 1) {
-      shouldScaleText = true;
-    } else if (geom.str !== " " && geom.transform[0] !== geom.transform[3]) {
-      const absScaleX = Math.abs(geom.transform[0]),
-        absScaleY = Math.abs(geom.transform[3]);
-      if (absScaleX !== absScaleY && Math.max(absScaleX, absScaleY) / Math.min(absScaleX, absScaleY) > 1.5) {
-        shouldScaleText = true;
-      }
+    let shouldScaleText = geom.str.length > 1 || hasTextLayerFont && (!isSpace || advanceScale !== 1);
+    const scaleX = geom.transform[0],
+      scaleY = geom.transform[3];
+    if (!shouldScaleText && !isSpace && scaleX !== scaleY) {
+      const absScaleX = Math.abs(scaleX),
+        absScaleY = Math.abs(scaleY);
+      shouldScaleText = Math.max(absScaleX, absScaleY) > 1.5 * Math.min(absScaleX, absScaleY);
     }
     if (shouldScaleText) {
       textDivProperties.canvasWidth = style.vertical ? geom.height : geom.width;
+      if (!textDivProperties.canvasWidth && textDivProperties.fontAdvance > 0) {
+        textDivProperties.scaleX = 0;
+      }
     }
     this.#layoutTextParams.div = textDiv;
     this.#layoutTextParams.properties = textDivProperties;
@@ -15058,7 +15230,7 @@ class TextLayer {
       this.#container.append(textDiv);
     }
     if (textDivProperties.hasEOL) {
-      const br = document.createElement("br");
+      const br = this.#ownerDocument.createElement("br");
       br.setAttribute("role", "presentation");
       this.#container.append(br);
     }
@@ -15074,21 +15246,26 @@ class TextLayer {
     } = div;
     const {
       canvasWidth,
-      fontSize
+      fontSize,
+      fontAdvance
+    } = properties;
+    let {
+      scaleX
     } = properties;
     if (canvasWidth !== 0 && fontSize !== 0 && properties.hasText) {
-      const {
-        fontFamily
-      } = style;
-      const pixelRatio = this.#pixelRatio;
-      const measuredSize = TextLayer.#quantizeFontSize(fontSize * this.#scale / pixelRatio) * pixelRatio;
-      TextLayer.#ensureCtxFont(ctx, measuredSize, fontFamily);
-      const {
-        width
-      } = ctx.measureText(div.textContent);
-      if (width > 0) {
-        style.setProperty("--scale-x", canvasWidth * measuredSize / (width * fontSize));
+      let width = fontAdvance * fontSize;
+      if (!width) {
+        const pixelRatio = this.#pixelRatio;
+        const measuredSize = TextLayer.#quantizeFontSize(fontSize * this.#scale / pixelRatio) * pixelRatio;
+        TextLayer.#ensureCtxFont(ctx, measuredSize, style.fontFamily);
+        width = ctx.measureText(div.textContent).width * fontSize / measuredSize;
       }
+      if (width > 0) {
+        scaleX = canvasWidth / width;
+      }
+    }
+    if (scaleX !== 1) {
+      style.setProperty("--scale-x", scaleX);
     }
     if (properties.angle !== 0) {
       style.setProperty("--rotate", `${properties.angle}deg`);
@@ -15098,29 +15275,32 @@ class TextLayer {
     if (this.#pendingTextLayers.size > 0) {
       return;
     }
-    this.#ascentCache.clear();
-    for (const {
-      canvas
-    } of this.#canvasContexts.values()) {
-      canvas.remove();
+    for (const contexts of this.#canvasContexts.values()) {
+      for (const {
+        canvas
+      } of contexts.values()) {
+        canvas.remove();
+      }
     }
     this.#canvasContexts.clear();
   }
-  static #getCtx(lang = null) {
-    let ctx = this.#canvasContexts.get(lang ||= "");
+  static #getCtx(ownerDocument, lang = null) {
+    const contexts = this.#canvasContexts.getOrInsertComputed(ownerDocument, makeMap);
+    let ctx = contexts.get(lang ||= "");
     if (!ctx) {
-      const canvas = document.createElement("canvas");
+      const canvas = ownerDocument.createElement("canvas");
       canvas.style.cssText = "position:absolute;top:0;left:0;width:0;height:0;display:none;" + "letter-spacing:normal;word-spacing:normal";
       canvas.lang = lang;
-      document.body.append(canvas);
+      ownerDocument.body.append(canvas);
       ctx = canvas.getContext("2d", {
         alpha: false,
         willReadFrequently: true
       });
-      this.#canvasContexts.set(lang, ctx);
+      contexts.set(lang, ctx);
       this.#canvasCtxFonts.set(ctx, {
         size: 0,
-        family: ""
+        family: "",
+        ascents: new Map()
       });
     }
     return ctx;
@@ -15153,12 +15333,14 @@ class TextLayer {
     this.#minFontSize = div.getBoundingClientRect().height;
     div.remove();
   }
-  static #getAscent(fontFamily, style, lang) {
-    const cachedAscent = this.#ascentCache.get(fontFamily);
+  static #getAscent(fontFamily, style, ctx) {
+    const {
+      ascents
+    } = this.#canvasCtxFonts.get(ctx);
+    const cachedAscent = ascents.get(fontFamily);
     if (cachedAscent) {
       return cachedAscent;
     }
-    const ctx = this.#getCtx(lang);
     this.#ensureCtxFont(ctx, DEFAULT_FONT_SIZE, fontFamily);
     const metrics = ctx.measureText("");
     const ascent = metrics.fontBoundingBoxAscent;
@@ -15174,12 +15356,13 @@ class TextLayer {
         ratio = 1 + style.descent;
       }
     }
-    this.#ascentCache.set(fontFamily, ratio);
+    ascents.set(fontFamily, ratio);
     return ratio;
   }
 }
 
 ;// ./src/display/api.js
+
 
 
 
@@ -15219,7 +15402,7 @@ function getDocument(src = {}) {
   const withCredentials = src.withCredentials === true;
   const password = src.password ?? null;
   const rangeTransport = src.range instanceof PDFDataRangeTransport ? src.range : null;
-  const rangeChunkSize = Number.isInteger(src.rangeChunkSize) && src.rangeChunkSize > 0 ? src.rangeChunkSize : 2 ** 16;
+  const rangeChunkSize = 2 ** 16;
   let worker = src.worker instanceof PDFWorker ? src.worker : null;
   const verbosity = src.verbosity;
   const docBaseUrl = typeof src.docBaseUrl === "string" && !isDataScheme(src.docBaseUrl) ? src.docBaseUrl : null;
@@ -15229,12 +15412,12 @@ function getDocument(src = {}) {
   const standardFontDataUrl = getFactoryUrlProp(src.standardFontDataUrl);
   const wasmUrl = getFactoryUrlProp(src.wasmUrl);
   const ignoreErrors = src.stopAtErrors !== true;
-  const maxImageSize = Number.isInteger(src.maxImageSize) && src.maxImageSize > -1 ? src.maxImageSize : -1;
   const isOffscreenCanvasSupported = typeof src.isOffscreenCanvasSupported === "boolean" ? src.isOffscreenCanvasSupported : !(/* inlined export .isNodeJS */false);
   const isImageDecoderSupported = typeof src.isImageDecoderSupported === "boolean" ? src.isImageDecoderSupported : !(/* inlined export .isNodeJS */false);
   const canvasMaxAreaInBytes = Number.isInteger(src.canvasMaxAreaInBytes) ? src.canvasMaxAreaInBytes : -1;
   const disableFontFace = typeof src.disableFontFace === "boolean" ? src.disableFontFace : (/* inlined export .isNodeJS */false);
   const fontExtraProperties = src.fontExtraProperties === true;
+  const debugTextLayerFonts = src.debugTextLayerFonts === true;
   const enableXfa = src.enableXfa === true;
   const ownerDocument = src.ownerDocument || globalThis.document;
   const disableRange = src.disableRange === true;
@@ -15244,8 +15427,8 @@ function getDocument(src = {}) {
   const CanvasFactory = src.CanvasFactory || DOMCanvasFactory;
   const FilterFactory = src.FilterFactory || DOMFilterFactory;
   const BinaryDataFactory = src.BinaryDataFactory || (/* inlined export .DOMBinaryDataFactory */null);
-  const enableHWA = src.enableHWA === true;
-  const enableWebGPU = src.enableWebGPU === true;
+  const enableHWA = src.enableHWA !== false;
+  const enableWebGPU = src.enableWebGPU !== false;
   if (enableWebGPU) {
     initGPU();
   }
@@ -15253,7 +15436,7 @@ function getDocument(src = {}) {
   const pagesMapper = src.pagesMapper || new PagesMapper();
   const styleElement = null;
   const useSystemFonts = typeof src.useSystemFonts === "boolean" ? src.useSystemFonts : !(/* inlined export .isNodeJS */false) && !disableFontFace;
-  const useWorkerFetch = typeof src.useWorkerFetch === "boolean" ? src.useWorkerFetch : true;
+  const useWorkerFetch = true;
   const disableWorkerRendering = src.disableWorkerRendering === true || !isOffscreenCanvasSupported || ownerDocument !== globalThis.document || !!styleElement || !RendererWorker.isAvailable;
   setVerbosityLevel(verbosity);
   const transportFactory = {
@@ -15291,7 +15474,7 @@ function getDocument(src = {}) {
   }
   const docParams = {
     docId,
-    apiVersion: "6.5.472",
+    apiVersion: "7.0.261",
     data,
     password,
     disableAutoFetch,
@@ -15299,13 +15482,13 @@ function getDocument(src = {}) {
     docBaseUrl,
     enableXfa,
     evaluatorOptions: {
-      maxImageSize,
       disableFontFace,
       ignoreErrors,
       isOffscreenCanvasSupported,
       isImageDecoderSupported,
       canvasMaxAreaInBytes,
       fontExtraProperties,
+      debugTextLayerFonts,
       useSystemFonts,
       useWasm,
       useWorkerFetch,
@@ -15323,6 +15506,7 @@ function getDocument(src = {}) {
     rendererWorker: task._rendererWorker,
     enableWebGPU,
     loadingParams: {
+      debugTextLayerFonts,
       disableAutoFetch,
       enableXfa
     }
@@ -15361,8 +15545,8 @@ function getDocument(src = {}) {
 }
 class PDFDocumentLoadingTask {
   static #docId = 0;
-  _capability = Promise.withResolvers();
-  _setupCapability = Promise.withResolvers();
+  _capability = createPromiseCapability();
+  _setupCapability = createPromiseCapability();
   _transport = null;
   _worker = null;
   _rendererWorker = null;
@@ -15375,7 +15559,6 @@ class PDFDocumentLoadingTask {
   }
   async destroy() {
     this.destroyed = true;
-    this._capability.promise.catch(() => {});
     try {
       if (this._worker?.port) {
         this._worker._pendingDestroy = true;
@@ -15400,7 +15583,7 @@ class PDFDocumentLoadingTask {
   }
 }
 class PDFDataRangeTransport {
-  #capability = Promise.withResolvers();
+  #capability = createPromiseCapability();
   #listener = null;
   constructor(length, initialData, progressiveDone = false, contentDispositionFilename = null) {
     this.length = length;
@@ -15530,11 +15713,11 @@ class PDFDocumentProxy {
   getData() {
     return this._transport.getData();
   }
-  saveDocument(printToPDF) {
-    return this._transport.saveDocument(printToPDF);
+  saveDocument(params) {
+    return this._transport.saveDocument(params);
   }
-  extractPages(pageInfos, copyLevels = null) {
-    return this._transport.extractPages(pageInfos, copyLevels);
+  extractPages(pageInfos, copyLevels = null, options = {}) {
+    return this._transport.extractPages(pageInfos, copyLevels, options);
   }
   getDownloadInfo() {
     return this._transport.downloadInfoCapability.promise;
@@ -15642,6 +15825,9 @@ class PDFPageProxy {
   get filterFactory() {
     return this._transport.filterFactory;
   }
+  get loadingParams() {
+    return this._transport.loadingParams;
+  }
   get isPureXfa() {
     return shadow(this, "isPureXfa", !!this._transport._htmlForXfa);
   }
@@ -15681,7 +15867,7 @@ class PDFPageProxy {
     }
     const intentPrint = !!(renderingIntent & RenderingIntentFlag.PRINT);
     if (!intentState.displayReadyCapability) {
-      intentState.displayReadyCapability = Promise.withResolvers();
+      intentState.displayReadyCapability = createPromiseCapability();
       intentState.operatorList = {
         fnArray: [],
         argsArray: [],
@@ -15787,17 +15973,16 @@ class PDFPageProxy {
     throw new Error("Not implemented: getOperatorList");
   }
   streamTextContent({
-    includeMarkedContent = false,
-    disableNormalization = false
+    enableMarkedContent,
+    enableNormalization
   } = {}) {
-    const TEXT_CONTENT_CHUNK_SIZE = 100;
     return this._transport.messageHandler.sendWithStream("GetTextContent", {
       pageId: this.#pagesMapper.getPageId(this._pageIndex + 1) - 1,
       pageIndex: this._pageIndex,
-      includeMarkedContent: includeMarkedContent === true,
-      disableNormalization: disableNormalization === true
+      enableMarkedContent: enableMarkedContent !== false,
+      enableNormalization: enableNormalization !== false
     }, {
-      highWaterMark: TEXT_CONTENT_CHUNK_SIZE,
+      highWaterMark: (/* inlined export .TEXT_CONTENT_CHUNK_SIZE */100),
       size: textContent => textContent.items.length
     });
   }
@@ -15990,7 +16175,7 @@ class PDFPageProxy {
         return;
       }
     }
-    intentState.streamReader.cancel(new AbortException(reason.message)).catch(() => {});
+    intentState.streamReader.cancel(new AbortException(reason.message)).catch(noopFn);
     intentState.streamReader = null;
     if (this._transport.destroyed) {
       return;
@@ -16008,7 +16193,7 @@ class PDFPageProxy {
   }
 }
 class PDFWorker {
-  #capability = Promise.withResolvers();
+  #capability = createPromiseCapability();
   #messageHandler = null;
   #port = null;
   #webWorker = null;
@@ -16051,7 +16236,7 @@ class PDFWorker {
   #initializeFromPort(port) {
     this.#port = port;
     this.#messageHandler = new MessageHandler("main", "worker", port);
-    this.#messageHandler.on("ready", () => {});
+    this.#messageHandler.on("ready", noopFn);
     this.#resolve();
   }
   #initialize() {
@@ -16169,7 +16354,7 @@ class PDFWorker {
   }
 }
 class WorkerTransport {
-  downloadInfoCapability = Promise.withResolvers();
+  downloadInfoCapability = createPromiseCapability();
   #fullReader = null;
   #hasMeshPattern = false;
   #methodPromises = new Map();
@@ -16217,6 +16402,12 @@ class WorkerTransport {
   }
   get annotationStorage() {
     return shadow(this, "annotationStorage", new AnnotationStorage());
+  }
+  #getFlattenIntent(intent) {
+    if (intent !== "display" && intent !== "print") {
+      warn(`Invalid flattening intent: ${intent}, using "print".`);
+    }
+    return intent === "display" ? RenderingIntentFlag.DISPLAY : RenderingIntentFlag.PRINT;
   }
   getRenderingIntent(intent, annotationMode = AnnotationMode.ENABLE, printAnnotationStorage = null, isEditing = false, isOpList = false) {
     let renderingIntent = RenderingIntentFlag.DISPLAY;
@@ -16273,7 +16464,7 @@ class WorkerTransport {
       return this.destroyCapability.promise;
     }
     this.destroyed = true;
-    this.destroyCapability = Promise.withResolvers();
+    this.destroyCapability = createPromiseCapability();
     this.#passwordCapability?.reject(new Error("Worker was destroyed during onPassword callback"));
     const waitOn = [];
     for (const page of this.#pageCache.values()) {
@@ -16396,7 +16587,7 @@ class WorkerTransport {
       loadingTask._capability.reject(wrapReason(ex));
     });
     messageHandler.on("PasswordRequest", ex => {
-      this.#passwordCapability = Promise.withResolvers();
+      this.#passwordCapability = createPromiseCapability();
       try {
         if (!loadingTask.onPassword) {
           throw wrapReason(ex);
@@ -16430,6 +16621,7 @@ class WorkerTransport {
       const page = this.#pageCache.get(data.pageProxyId);
       page._startRenderPage(data.transparency, data.cacheKey);
     });
+    messageHandler.on("LoadSystemFont", data => !this.destroyed && this.fontLoader.hasSystemFontGlyphs(data));
     const objectHandler = new ObjectHandler({
       messageHandler,
       commonObjs: this.commonObjs,
@@ -16439,7 +16631,7 @@ class WorkerTransport {
     });
     this.rendererWorker?.promise.then(() => {
       this.rendererWorker?.messageHandler?.on("FontFallback", data => this.destroyed ? null : messageHandler.sendWithPromise("FontFallback", data));
-    }, () => {});
+    }, noopFn);
     messageHandler.on("commonobj", ([id, type, exportedData]) => {
       if (this.destroyed) {
         return null;
@@ -16478,8 +16670,12 @@ class WorkerTransport {
   getData() {
     return this.messageHandler.sendWithPromise("GetData", null);
   }
-  saveDocument(printToPDF = null) {
-    if (this.annotationStorage.size <= 0) {
+  saveDocument({
+    printToPDF = null,
+    flatten = false,
+    intent = "print"
+  } = {}) {
+    if (this.annotationStorage.size <= 0 && !flatten) {
       warn("saveDocument called while `annotationStorage` is empty, " + "please use the getData-method instead.");
     }
     const {
@@ -16492,15 +16688,22 @@ class WorkerTransport {
       numPages: this._numPages,
       annotationStorage: map,
       supportsPrintToPDF: this.#printToPDF !== null,
-      filename: this.#fullReader?.filename ?? null
+      filename: this.#fullReader?.filename ?? null,
+      flatten,
+      intent: this.#getFlattenIntent(intent)
     }, transfer).finally(() => {
       this.#printToPDF = null;
       this.annotationStorage.resetModified();
     });
   }
-  extractPages(pageInfos, copyLevels = null) {
+  extractPages(pageInfos, copyLevels = null, {
+    flatten = false,
+    intent = "print"
+  } = {}) {
     const params = {
-      pageInfos
+      pageInfos,
+      flatten,
+      intent: this.#getFlattenIntent(intent)
     };
     let transfer;
     const ImageBitmapCtor = globalThis.ImageBitmap;
@@ -16770,6 +16973,7 @@ class InternalRenderTask {
   #rAF = null;
   #rendererTask = null;
   #waitForGPU = null;
+  capability = createPromiseCapability();
   static #canvasInUse = new WeakSet();
   constructor({
     callback,
@@ -16806,7 +17010,6 @@ class InternalRenderTask {
     this.graphicsReady = false;
     this._useRequestAnimationFrame = useRequestAnimationFrame === true && typeof window !== "undefined";
     this.cancelled = false;
-    this.capability = Promise.withResolvers();
     this.task = new RenderTask(this);
     this._cancelBound = this.cancel.bind(this);
     this._continueBound = this._continue.bind(this);
@@ -16828,7 +17031,7 @@ class InternalRenderTask {
     }) ?? null;
   }
   get completed() {
-    return this.capability.promise.catch(() => {});
+    return this.capability.promise.catch(noopFn);
   }
   get isWorkerRendering() {
     return !!this.#rendererTask;
@@ -16890,7 +17093,8 @@ class InternalRenderTask {
       this.#dependencyTracker = dependencyTracker;
       this.#imagesTracker = imagesTracker;
       this.gfx = new CanvasGraphics(canvasContext, this.commonObjs, this.objs, this.canvasFactory, this.filterFactory, {
-        optionalContentConfig
+        optionalContentConfig,
+        pixelRatio: OutputScale.pixelRatio
       }, this.annotationCanvasMap, this.pageColors, dependencyTracker, imagesTracker);
       this.gfx.beginDrawing({
         transform,
@@ -16991,8 +17195,8 @@ class InternalRenderTask {
     }
   }
 }
-const version = "6.5.472";
-const build = "1c3fdc259";
+const version = "7.0.261";
+const build = "9548d30dd";
 
 ;// ./src/display/editor/color_picker.js
 
@@ -17422,6 +17626,17 @@ class DOMSVGFactory extends BaseSVGFactory {
 const annotation_layer_DEFAULT_FONT_SIZE = 9;
 const GetElementsByNameSet = new WeakSet();
 const TIMEZONE_OFFSET = new Date().getTimezoneOffset() * 60 * 1000;
+const STATIC_SANDBOX_PROPERTIES = new Set(["bgColor", "borderColor", "charLimit", "clear", "editable", "fgColor", "fillColor", "formattedValue", "indices", "insert", "items", "multipleSelection", "print", "readonly", "remove", "required", "selRange", "strokeColor", "textColor", "userName", "value"]);
+const SAFE_NAMED_ACTIONS = new Set(["FirstPage", "Find", "GoBack", "GoForward", "GoToPage", "LastPage", "NextPage", "PrevPage"]);
+let isScriptFocusing = false;
+let scriptFocusedElement = null;
+function getUserEventInfo(event) {
+  return {
+    originalEvent: event,
+    scripted: isScriptFocusing,
+    scriptFocused: event.target === scriptFocusedElement
+  };
+}
 class AnnotationElementFactory {
   static create(parameters) {
     const subtype = parameters.data.annotationType;
@@ -17854,9 +18069,30 @@ class AnnotationElement {
         });
       },
       focus: event => {
-        setTimeout(() => event.target.focus({
-          preventScroll: false
-        }), 0);
+        setTimeout(() => {
+          const {
+            target
+          } = event;
+          isScriptFocusing = true;
+          try {
+            target.focus({
+              preventScroll: false
+            });
+          } finally {
+            isScriptFocusing = false;
+          }
+          this._notifyLayoutChange();
+          if (target.ownerDocument.activeElement === target && scriptFocusedElement !== target) {
+            scriptFocusedElement = target;
+            target.addEventListener("blur", () => {
+              if (scriptFocusedElement === target) {
+                scriptFocusedElement = null;
+              }
+            }, {
+              once: true
+            });
+          }
+        }, 0);
       },
       userName: event => {
         event.target.title = event.detail.userName;
@@ -17894,11 +18130,43 @@ class AnnotationElement {
       }
     });
   }
+  _dispatchDOMEventInSandbox(detail, event) {
+    this.linkService.eventBus?.dispatch("dispatcheventinsandbox", {
+      source: this,
+      detail,
+      ...getUserEventInfo(event)
+    });
+  }
+  _isUserActivation(event) {
+    const {
+      eventBus
+    } = this.linkService;
+    if (!this.enableScripting || !eventBus) {
+      return true;
+    }
+    const request = {
+      source: this,
+      ...getUserEventInfo(event),
+      allowed: false
+    };
+    eventBus.dispatch("useractivationrequest", request);
+    return request.allowed;
+  }
+  _notifyLayoutChange() {
+    this.linkService.eventBus?.dispatch("sandboxlayoutchange", {
+      source: this
+    });
+  }
   _dispatchEventFromSandbox(actions, jsEvent) {
     const commonActions = this._commonActions;
     for (const name of Object.keys(jsEvent.detail)) {
       const action = actions[name] || commonActions[name];
-      action?.(jsEvent);
+      if (action) {
+        action(jsEvent);
+        if (!STATIC_SANDBOX_PROPERTIES.has(name)) {
+          this._notifyLayoutChange();
+        }
+      }
     }
   }
   _setDefaultPropertiesFromJS(element) {
@@ -17911,15 +18179,13 @@ class AnnotationElement {
     }
     const commonActions = this._commonActions;
     for (const [actionName, detail] of Object.entries(storedData)) {
-      const action = commonActions[actionName];
-      if (action) {
-        const eventProxy = {
+      if (commonActions[actionName]) {
+        this._dispatchEventFromSandbox(commonActions, {
           detail: {
             [actionName]: detail
           },
           target: element
-        };
-        action(eventProxy);
+        });
         delete storedData[actionName];
       }
     }
@@ -18207,6 +18473,13 @@ class LinkAnnotationElement extends AnnotationElement {
     let isBound = false;
     if (data.url) {
       linkService.addLinkAttributes(link, data.url, data.newWindow);
+      for (const type of ["click", "auxclick"]) {
+        link.addEventListener(type, event => {
+          if (!this._isUserActivation(event)) {
+            event.preventDefault();
+          }
+        });
+      }
       isBound = true;
     } else if (data.action) {
       this._bindNamedAction(link, data.action, data.overlaidText);
@@ -18260,8 +18533,10 @@ class LinkAnnotationElement extends AnnotationElement {
   }
   _bindNamedAction(link, action, overlaidText = "") {
     link.href = this.linkService.getAnchorUrl("");
-    link.onclick = () => {
-      this.linkService.executeNamedAction(action);
+    link.onclick = event => {
+      if (SAFE_NAMED_ACTIONS.has(action) || this._isUserActivation(event)) {
+        this.linkService.executeNamedAction(action);
+      }
       return false;
     };
     if (overlaidText) {
@@ -18282,8 +18557,10 @@ class LinkAnnotationElement extends AnnotationElement {
         this.downloadManager?.openOrDownloadData(content, attachment.filename, dest);
       }
     };
-    link.onclick = () => {
-      openAttachment();
+    link.onclick = event => {
+      if (this._isUserActivation(event)) {
+        openAttachment();
+      }
       return false;
     };
     this.#setInternalLink();
@@ -18311,14 +18588,11 @@ class LinkAnnotationElement extends AnnotationElement {
       if (!jsName) {
         continue;
       }
-      link[jsName] = () => {
-        this.linkService.eventBus?.dispatch("dispatcheventinsandbox", {
-          source: this,
-          detail: {
-            id,
-            name
-          }
-        });
+      link[jsName] = event => {
+        this._dispatchDOMEventInSandbox({
+          id,
+          name
+        }, event);
         return false;
       };
     }
@@ -18341,8 +18615,8 @@ class LinkAnnotationElement extends AnnotationElement {
       }
       return;
     }
-    link.onclick = () => {
-      otherClickAction?.();
+    link.onclick = event => {
+      otherClickAction?.(event);
       const {
         fields: resetFormFields,
         refs: resetFormRefs,
@@ -18479,16 +18753,13 @@ class WidgetAnnotationElement extends AnnotationElement {
   _setEventListener(element, elementData, baseName, eventName, valueGetter) {
     if (baseName.includes("mouse")) {
       element.addEventListener(baseName, event => {
-        this.linkService.eventBus?.dispatch("dispatcheventinsandbox", {
-          source: this,
-          detail: {
-            id: this.data.id,
-            name: eventName,
-            value: valueGetter(event),
-            shift: event.shiftKey,
-            modifier: this._getKeyModifier(event)
-          }
-        });
+        this._dispatchDOMEventInSandbox({
+          id: this.data.id,
+          name: eventName,
+          value: valueGetter(event),
+          shift: event.shiftKey,
+          modifier: this._getKeyModifier(event)
+        }, event);
       });
     } else {
       element.addEventListener(baseName, event => {
@@ -18506,14 +18777,11 @@ class WidgetAnnotationElement extends AnnotationElement {
         if (!valueGetter) {
           return;
         }
-        this.linkService.eventBus?.dispatch("dispatcheventinsandbox", {
-          source: this,
-          detail: {
-            id: this.data.id,
-            name: eventName,
-            value: valueGetter(event)
-          }
-        });
+        this._dispatchDOMEventInSandbox({
+          id: this.data.id,
+          name: eventName,
+          value: valueGetter(event)
+        }, event);
       });
     }
   }
@@ -18799,18 +19067,15 @@ class TextWidgetAnnotationElement extends WidgetAnnotationElement {
           }
           elementData.lastCommittedValue = value;
           elementData.userValue = value;
-          this.linkService.eventBus?.dispatch("dispatcheventinsandbox", {
-            source: this,
-            detail: {
-              id,
-              name: "Keystroke",
-              value,
-              willCommit: true,
-              commitKey,
-              selStart: event.target.selectionStart,
-              selEnd: event.target.selectionEnd
-            }
-          });
+          this._dispatchDOMEventInSandbox({
+            id,
+            name: "Keystroke",
+            value,
+            willCommit: true,
+            commitKey,
+            selStart: event.target.selectionStart,
+            selEnd: event.target.selectionEnd
+          }, event);
         });
         const _blurListener = blurListener;
         blurListener = null;
@@ -18842,18 +19107,15 @@ class TextWidgetAnnotationElement extends WidgetAnnotationElement {
           }
           elementData.userValue = value;
           if (elementData.lastCommittedValue !== value) {
-            this.linkService.eventBus?.dispatch("dispatcheventinsandbox", {
-              source: this,
-              detail: {
-                id,
-                name: "Keystroke",
-                value,
-                willCommit: true,
-                commitKey: elementData.commitKey,
-                selStart: event.target.selectionStart,
-                selEnd: event.target.selectionEnd
-              }
-            });
+            this._dispatchDOMEventInSandbox({
+              id,
+              name: "Keystroke",
+              value,
+              willCommit: true,
+              commitKey: elementData.commitKey,
+              selStart: event.target.selectionStart,
+              selEnd: event.target.selectionEnd
+            }, event);
           }
           _blurListener(event);
         });
@@ -18903,18 +19165,15 @@ class TextWidgetAnnotationElement extends WidgetAnnotationElement {
                 break;
             }
             event.preventDefault();
-            this.linkService.eventBus?.dispatch("dispatcheventinsandbox", {
-              source: this,
-              detail: {
-                id,
-                name: "Keystroke",
-                value,
-                change: data || "",
-                willCommit: false,
-                selStart,
-                selEnd
-              }
-            });
+            this._dispatchDOMEventInSandbox({
+              id,
+              name: "Keystroke",
+              value,
+              change: data || "",
+              willCommit: false,
+              selStart,
+              selEnd
+            }, event);
           });
         }
         this._setEventListeners(element, elementData, [["focus", "Focus"], ["blur", "Blur"], ["mousedown", "Mouse Down"], ["mouseenter", "Mouse Enter"], ["mouseleave", "Mouse Exit"], ["mouseup", "Mouse Up"]], event => event.target.value);
@@ -19334,19 +19593,16 @@ class ChoiceWidgetAnnotationElement extends WidgetAnnotationElement {
           value: exportValue
         });
         event.preventDefault();
-        this.linkService.eventBus?.dispatch("dispatcheventinsandbox", {
-          source: this,
-          detail: {
-            id,
-            name: "Keystroke",
-            value: selectedValues,
-            change,
-            changeEx: exportValue,
-            willCommit: false,
-            commitKey: 1,
-            keyDown: false
-          }
-        });
+        this._dispatchDOMEventInSandbox({
+          id,
+          name: "Keystroke",
+          value: selectedValues,
+          change,
+          changeEx: exportValue,
+          willCommit: false,
+          commitKey: 1,
+          keyDown: false
+        }, event);
       });
       this._setEventListeners(selectElement, null, [["focus", "Focus"], ["blur", "Blur"], ["mousedown", "Mouse Down"], ["mouseenter", "Mouse Enter"], ["mouseleave", "Mouse Exit"], ["mouseup", "Mouse Up"], ["input", "Action"], ["input", "Validate"]], event => event.target.value);
     } else {
@@ -20501,7 +20757,7 @@ class FileAttachmentAnnotationElement extends AnnotationElement {
     } = FeatureTest.platform;
     container.addEventListener("keydown", evt => {
       if (evt.key === "Enter" && (isMac ? evt.metaKey : evt.ctrlKey)) {
-        this.#download();
+        this.#download(evt);
       }
     });
     if (!data.popupRef && this.hasPopupData) {
@@ -20519,7 +20775,10 @@ class FileAttachmentAnnotationElement extends AnnotationElement {
   addHighlightArea() {
     this.container.classList.add("highlightArea");
   }
-  async #download() {
+  async #download(event) {
+    if (!this._isUserActivation(event)) {
+      return;
+    }
     const {
       fileId,
       filename,
@@ -20630,7 +20889,7 @@ class MediaAnnotationElement extends AnnotationElement {
       signal
     });
     button.replaceWith(media);
-    media.play().catch(() => {});
+    media.play().catch(noopFn);
   }
   #revokeContentUrl(url = this.#contentUrl) {
     if (url && url === this.#contentUrl) {
@@ -22021,10 +22280,12 @@ class DrawingEditor extends AnnotationEditor {
       return;
     }
     this.#addToDrawLayer();
-    this.#updateBbox(this._drawOutlines.box);
     if (!this.isAttachedToDOM) {
       this.parent.add(this);
     }
+    const bbox = this._drawOutlines.updateParentDimensions(this.parentDimensions, this.parent.scale);
+    this.#updateBbox(bbox ?? this._drawOutlines.box, false);
+    this.rotate();
   }
   setParent(parent) {
     let mustBeSelected = false;
@@ -22113,10 +22374,14 @@ class DrawingEditor extends AnnotationEditor {
         return [x, y, width, height];
     }
   }
-  #updateBbox(bbox) {
+  #updateBbox(bbox, fixPosition = true) {
     [this.x, this.y, this.width, this.height] = this.#convertToParentSpace(bbox);
     if (this.div) {
-      this.fixAndSetPosition();
+      if (fixPosition) {
+        this.fixAndSetPosition();
+      } else {
+        this.setPosition();
+      }
       this.setDims();
     }
     this._onResized();
@@ -22212,7 +22477,7 @@ class DrawingEditor extends AnnotationEditor {
     }
     const bbox = this._drawOutlines.updateParentDimensions(this.parentDimensions, this.parent.scale);
     if (bbox) {
-      this.#updateBbox(bbox);
+      this.#updateBbox(bbox, false);
     }
   }
   static onScaleChangingWhenDrawing() {}
@@ -25536,7 +25801,7 @@ class SignatureExtractor {
       writer.write(bytes).then(async () => {
         await writer.ready;
         await writer.close();
-      }).catch(() => {});
+      }).catch(noopFn);
       let data = null;
       let offset = 0;
       for await (const chunk of readable) {
@@ -25649,7 +25914,7 @@ class SignatureEditor extends DrawingEditor {
     this._willKeepAspectRatio = true;
     this.#signatureData = params.signatureData || null;
     this.#description = null;
-    this.defaultL10nId = "pdfjs-editor-signature-editor1";
+    this.defaultL10nId = "pdfjs-editor-signature-editor2";
   }
   static initialize(l10n, uiManager) {
     AnnotationEditor.initialize(l10n, uiManager);
@@ -25710,6 +25975,7 @@ class SignatureEditor extends DrawingEditor {
       baseY = this.y;
     }
     super.render();
+    this.#updateRoleForSelection();
     if (this._drawId === null) {
       if (this.#signatureData) {
         const {
@@ -25754,6 +26020,19 @@ class SignatureEditor extends DrawingEditor {
       this._moveAfterPaste(baseX, baseY);
     }
     return this.div;
+  }
+  select() {
+    super.select();
+    this.#updateRoleForSelection();
+  }
+  unselect() {
+    super.unselect();
+    this.#updateRoleForSelection();
+  }
+  #updateRoleForSelection() {
+    if (this._uiManager._useButtonRoleForUnselectedSignatures) {
+      this.div?.setAttribute("role", this.isSelected ? "application" : "button");
+    }
   }
   setUuid(uuid) {
     this.#signatureUUID = uuid;
@@ -25969,6 +26248,7 @@ class SignatureEditor extends DrawingEditor {
 }
 
 ;// ./src/display/editor/stamp.js
+
 
 
 
@@ -26247,7 +26527,7 @@ class StampEditor extends AnnotationEditor {
     const {
       id: bitmapId,
       bitmap
-    } = this._uiManager.imageManager.getFromCanvas(annotationElementId, canvas);
+    } = this._uiManager.imageManager.getFromCanvas(annotationElementId, canvas, this._initialData?.rotation);
     canvas.remove();
     if (bitmapId && this._uiManager.imageManager.isValidId(bitmapId)) {
       this.#bitmapId = bitmapId;
@@ -26507,7 +26787,7 @@ class StampEditor extends AnnotationEditor {
         ({
           id: bitmapId,
           bitmap
-        } = uiManager.imageManager.getFromCanvas(container.id, canvas));
+        } = uiManager.imageManager.getFromCanvas(container.id, canvas, rotation));
         canvas.remove();
       } else {
         missingCanvas = true;
@@ -26539,7 +26819,6 @@ class StampEditor extends AnnotationEditor {
     }
     const editor = await super.deserialize(data, parent, uiManager);
     const {
-      rect,
       bitmap,
       bitmapUrl,
       bitmapId,
@@ -26558,9 +26837,6 @@ class StampEditor extends AnnotationEditor {
       editor.#bitmapUrl = bitmapUrl;
     }
     editor.#isSvg = isSvg;
-    const [parentWidth, parentHeight] = editor.pageDimensions;
-    editor.width = (rect[2] - rect[0]) / parentWidth;
-    editor.height = (rect[3] - rect[1]) / parentHeight;
     if (accessibilityData) {
       editor.altTextData = accessibilityData;
     }
@@ -28103,6 +28379,7 @@ class TextLayerImages {
 
 
 
+
 globalThis.pdfjsLib = {
   AbortException: AbortException,
   AnnotationEditorLayer: AnnotationEditorLayer,
@@ -28115,6 +28392,7 @@ globalThis.pdfjsLib = {
   applyOpacity: applyOpacity,
   build: build,
   ColorPicker: ColorPicker,
+  createPromiseCapability: createPromiseCapability,
   createValidAbsoluteUrl: createValidAbsoluteUrl,
   CSSConstants: CSSConstants,
   DOMSVGFactory: DOMSVGFactory,
@@ -28140,6 +28418,7 @@ globalThis.pdfjsLib = {
   makeSet: makeSet,
   MathClamp: MathClamp,
   noContextMenu: noContextMenu,
+  noopFn: noopFn,
   normalizeUnicode: normalizeUnicode,
   OPS: OPS,
   OutputScale: OutputScale,
@@ -28168,4 +28447,4 @@ globalThis.pdfjsLib = {
   XfaLayer: XfaLayer
 };
 
-export { AbortException, AnnotationEditorLayer, AnnotationEditorParamsType, AnnotationEditorType, AnnotationEditorUIManager, AnnotationLayer, AnnotationMode, AnnotationType, CSSConstants, ColorPicker, DOMSVGFactory, DrawLayer, FeatureTest, GlobalWorkerOptions, ImageKind, InvalidPDFException, MathClamp, OPS, OutputScale, PDFDataRangeTransport, PDFDateString, PDFWorker, PasswordException, PasswordResponses, PermissionFlag, PixelsPerInch, RenderingCancelledException, ResponseException, SignatureExtractor, SupportedImageMimeTypes, TextLayer, TextLayerImages, TouchManager, Util, VerbosityLevel, XfaLayer, applyOpacity, build, createValidAbsoluteUrl, fetchData, findContrastColor, getDocument, getFilenameFromUrl, getPdfFilenameFromUrl, getRGB, getRGBA, getUuid, isDataScheme, isPdfFile, isValidExplicitDest, makeArr, makeMap, makeObj, makeSet, noContextMenu, normalizeUnicode, renderRichText, setLayerDimensions, shadow, stopEvent, updateUrlHash, version };
+export { AbortException, AnnotationEditorLayer, AnnotationEditorParamsType, AnnotationEditorType, AnnotationEditorUIManager, AnnotationLayer, AnnotationMode, AnnotationType, CSSConstants, ColorPicker, DOMSVGFactory, DrawLayer, FeatureTest, GlobalWorkerOptions, ImageKind, InvalidPDFException, MathClamp, OPS, OutputScale, PDFDataRangeTransport, PDFDateString, PDFWorker, PasswordException, PasswordResponses, PermissionFlag, PixelsPerInch, RenderingCancelledException, ResponseException, SignatureExtractor, SupportedImageMimeTypes, TextLayer, TextLayerImages, TouchManager, Util, VerbosityLevel, XfaLayer, applyOpacity, build, createPromiseCapability, createValidAbsoluteUrl, fetchData, findContrastColor, getDocument, getFilenameFromUrl, getPdfFilenameFromUrl, getRGB, getRGBA, getUuid, isDataScheme, isPdfFile, isValidExplicitDest, makeArr, makeMap, makeObj, makeSet, noContextMenu, noopFn, normalizeUnicode, renderRichText, setLayerDimensions, shadow, stopEvent, updateUrlHash, version };

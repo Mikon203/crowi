@@ -2091,9 +2091,36 @@ MDefinition* WarpBuilder::walkEnvironmentChain(uint32_t numHops) {
   return env;
 }
 
+MDefinition* WarpBuilder::aliasedVarEnvironment(BytecodeLocation loc) {
+  if (auto* snapshot = getOpSnapshot<WarpKnownEnvironment>(loc)) {
+    if (snapshot->isNurseryEnvironment()) {
+      auto* obj = MNurseryObject::New(alloc(), snapshot->nurseryIndex());
+      current->add(obj);
+      return obj;
+    }
+    return constant(ObjectValue(*snapshot->env()));
+  }
+  return walkEnvironmentChain(loc.getEnvironmentCoordinate().hops());
+}
+
+void WarpBuilder::pushConstantBinding(const WarpConstantBinding* snapshot) {
+  if (snapshot->isNurseryObject()) {
+    auto* obj = MNurseryObject::New(alloc(), snapshot->nurseryIndex());
+    current->add(obj);
+    current->push(obj);
+    return;
+  }
+  pushConstant(snapshot->value());
+}
+
 bool WarpBuilder::build_GetAliasedVar(BytecodeLocation loc) {
+  if (auto* snapshot = getOpSnapshot<WarpConstantBinding>(loc)) {
+    pushConstantBinding(snapshot);
+    return true;
+  }
+
   EnvironmentCoordinate ec = loc.getEnvironmentCoordinate();
-  MDefinition* obj = walkEnvironmentChain(ec.hops());
+  MDefinition* obj = aliasedVarEnvironment(loc);
   if (!obj) {
     return false;
   }
@@ -2117,7 +2144,7 @@ bool WarpBuilder::build_GetAliasedVar(BytecodeLocation loc) {
 bool WarpBuilder::build_SetAliasedVar(BytecodeLocation loc) {
   EnvironmentCoordinate ec = loc.getEnvironmentCoordinate();
   MDefinition* val = current->peek(-1);
-  MDefinition* obj = walkEnvironmentChain(ec.hops());
+  MDefinition* obj = aliasedVarEnvironment(loc);
   if (!obj) {
     return false;
   }
@@ -2908,6 +2935,10 @@ bool WarpBuilder::build_Await(BytecodeLocation loc) {
 }
 bool WarpBuilder::build_Yield(BytecodeLocation loc) { return build_Await(loc); }
 
+bool WarpBuilder::build_AwaitThenYield(BytecodeLocation loc) {
+  return build_Await(loc);
+}
+
 bool WarpBuilder::buildSuspend(BytecodeLocation loc, MDefinition* gen,
                                MDefinition* retVal) {
   MOZ_ASSERT(resumeAnalysis_.isSome());
@@ -3292,9 +3323,22 @@ MInstruction* WarpBuilder::buildLoadSlot(MDefinition* obj,
 }
 
 bool WarpBuilder::build_GetImport(BytecodeLocation loc) {
+  if (auto* constant = getOpSnapshot<WarpConstantBinding>(loc)) {
+    pushConstantBinding(constant);
+    return true;
+  }
+
   auto* snapshot = getOpSnapshot<WarpGetImport>(loc);
 
   ModuleEnvironmentObject* targetEnv = snapshot->targetEnv();
+
+  if (snapshot->needsWasmMutableGlobalRead()) {
+    auto* ins = MCallGetWasmMutableGlobal::New(
+        alloc(), targetEnv, snapshot->slot(), loc.getPropertyName(script_));
+    current->add(ins);
+    current->push(ins);
+    return resumeAfter(ins, loc);
+  }
 
   // Load the target environment slot.
   MConstant* obj = constant(ObjectValue(*targetEnv));

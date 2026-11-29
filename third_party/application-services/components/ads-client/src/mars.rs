@@ -26,6 +26,7 @@ use self::{
 };
 use crate::{
     http_cache::{HttpCache, RequestHash},
+    non_empty_string::NonEmptyString,
     CachePolicy,
 };
 use url::Url;
@@ -34,13 +35,19 @@ use viaduct::{Headers, Request};
 pub(crate) struct MARSClient {
     environment: Environment,
     transport: MARSTransport,
+    user_agent: Option<NonEmptyString>,
 }
 
 impl MARSClient {
-    pub(crate) fn new(environment: Environment, http_cache: Option<HttpCache>) -> Self {
+    pub(crate) fn new(
+        environment: Environment,
+        http_cache: Option<HttpCache>,
+        user_agent: Option<NonEmptyString>,
+    ) -> Self {
         Self {
             environment,
             transport: MARSTransport::new(http_cache),
+            user_agent,
         }
     }
 
@@ -74,9 +81,7 @@ impl MARSClient {
         let request_hash = RequestHash::new(&ad_request);
 
         if ohttp {
-            ad_request
-                .headers
-                .extend(Headers::try_from(self.fetch_preflight()?)?);
+            ad_request.headers.extend(self.preflight_headers()?);
         }
 
         let response = self.transport.send(ad_request, &cache_policy, ohttp)?;
@@ -123,6 +128,11 @@ impl MARSClient {
         self.transport.shutdown_db();
     }
 
+    fn preflight_headers(&self) -> Result<Headers, CallbackRequestError> {
+        self.fetch_preflight()?
+            .into_headers(self.user_agent.as_ref())
+    }
+
     fn fetch_preflight(&self) -> Result<preflight::PreflightResponse, CallbackRequestError> {
         let response = self.transport.send(
             PreflightRequest(self.environment.clone().into_url("ads-preflight")),
@@ -139,9 +149,7 @@ impl MARSClient {
     ) -> Result<(), CallbackRequestError> {
         let mut request = Request::get(callback);
         if ohttp {
-            request
-                .headers
-                .extend(Headers::try_from(self.fetch_preflight()?)?);
+            request.headers.extend(self.preflight_headers()?);
         }
         self.transport.fire(request, ohttp).map_err(Into::into)
     }
@@ -152,12 +160,13 @@ mod tests {
 
     use super::*;
     use crate::test_utils::{
-        get_example_happy_image_response, make_happy_placement_requests, TEST_CONTEXT_ID,
+        get_example_happy_image_response, make_happy_placement_requests, memory_http_cache,
+        TEST_CONTEXT_ID,
     };
     use mockito::mock;
 
     fn make_test_client(http_cache: Option<HttpCache>) -> MARSClient {
-        MARSClient::new(Environment::Test, http_cache)
+        MARSClient::new(Environment::Test, http_cache, None)
     }
 
     #[test]
@@ -251,11 +260,7 @@ mod tests {
             .expect(1) // only first request goes to network
             .create();
 
-        let cache = HttpCache::builder_memory()
-            .default_ttl(std::time::Duration::from_secs(300))
-            .max_size(crate::bytesize::ByteSize::mib(1))
-            .build()
-            .unwrap();
+        let cache = memory_http_cache();
         let client = make_test_client(Some(cache));
 
         // First call should be a miss then warm the cache
@@ -291,11 +296,7 @@ mod tests {
     #[test]
     fn test_record_click_makes_callback_request() {
         viaduct_dev::init_backend_dev();
-        let cache = HttpCache::builder_memory()
-            .default_ttl(std::time::Duration::from_secs(300))
-            .max_size(crate::bytesize::ByteSize::mib(1))
-            .build()
-            .unwrap();
+        let cache = memory_http_cache();
 
         let client = make_test_client(Some(cache));
         let callback_url = Url::parse(&format!("{}/click", mockito::server_url())).unwrap();
@@ -310,11 +311,7 @@ mod tests {
     #[test]
     fn test_record_impression_makes_callback_request() {
         viaduct_dev::init_backend_dev();
-        let cache = HttpCache::builder_memory()
-            .default_ttl(std::time::Duration::from_secs(300))
-            .max_size(crate::bytesize::ByteSize::mib(1))
-            .build()
-            .unwrap();
+        let cache = memory_http_cache();
 
         let client = make_test_client(Some(cache));
         let callback_url = Url::parse(&format!("{}/impression", mockito::server_url())).unwrap();

@@ -3,9 +3,17 @@
 
 "use strict";
 
+ChromeUtils.defineESModuleGetters(this, {
+  ExperimentAPI: "resource://nimbus/ExperimentAPI.sys.mjs",
+  NimbusTestUtils: "resource://testing-common/NimbusTestUtils.sys.mjs",
+});
+
 add_setup(async function () {
   await SpecialPowers.pushPrefEnv({
-    set: [["browser.urlbar.contextMenu.featureGate", true]],
+    set: [
+      ["browser.urlbar.contextMenu.featureGate", true],
+      ["browser.urlbar.resultTargetMenu.featureGate", true],
+    ],
   });
 
   // Add visits so that it can be autofilled.
@@ -307,32 +315,6 @@ add_task(async function labels_by_type() {
 
   gURLBar.view.close();
   await PlacesUtils.history.clear();
-});
-
-// With the feature gate off, the three-dot menu holds only the result's own
-// commands and a right-click opens nothing.
-add_task(async function feature_gate_off() {
-  await SpecialPowers.pushPrefEnv({
-    set: [["browser.urlbar.contextMenu.featureGate", false]],
-  });
-  await PlacesTestUtils.addVisits(["https://example.com/"]);
-
-  let resultIndex = await promiseResultWithMenuButton();
-  await UrlbarTestUtils.openResultMenu(window, { resultIndex, byMouse: true });
-  let items = await promiseMenuDescription();
-  Assert.ok(
-    items.some(item => item.command),
-    "The menu holds the result's own commands"
-  );
-  Assert.ok(
-    items.every(item => !item.openIn),
-    "The menu doesn't open the result in a new target"
-  );
-  gURLBar.view.resultMenu.hide(undefined, { force: true });
-
-  gURLBar.view.close();
-  await PlacesUtils.history.clear();
-  await SpecialPowers.popPrefEnv();
 });
 
 add_task(async function toolbar_context_menu() {
@@ -658,7 +640,9 @@ add_task(async function other_result_not_clickable() {
         win.gURLBar.view.resultMenu,
         "hidden"
       );
+      AccessibilityUtils.setEnv({ labelRule: false });
       EventUtils.synthesizeMouseAtCenter(otherRow, {});
+      AccessibilityUtils.resetEnv();
       await onHidden;
       Assert.ok(true, "The context menu is closed");
       Assert.equal(
@@ -704,6 +688,204 @@ add_task(async function other_result_right_click() {
       Assert.ok(otherRow.hasAttribute("menu-trigger"));
     }
   );
+});
+
+add_task(async function result_target_menu_pref() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["browser.urlbar.resultTargetMenu.featureGate", false]],
+  });
+  await PlacesTestUtils.addVisits(["https://example.com/"]);
+
+  let resultIndex = await promiseResultWithMenuButton();
+  await UrlbarTestUtils.openResultMenu(window, { resultIndex, byMouse: true });
+  let items = await promiseMenuDescription();
+  Assert.ok(
+    items.some(item => item.command),
+    "The menu holds the result's own commands"
+  );
+  Assert.ok(
+    items.every(item => !item.openIn),
+    "The menu doesn't open the result in a new target"
+  );
+  gURLBar.view.resultMenu.hide(undefined, { force: true });
+
+  gURLBar.view.close();
+  await PlacesUtils.history.clear();
+  await SpecialPowers.popPrefEnv();
+});
+
+add_task(async function result_target_menu_nimbus() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["browser.urlbar.resultTargetMenu.featureGate", false]],
+  });
+  await PlacesTestUtils.addVisits(["https://example.com/"]);
+
+  await ExperimentAPI.ready();
+  let doCleanup = await NimbusTestUtils.enrollWithFeatureConfig({
+    featureId: "urlbar",
+    value: { resultTargetMenuFeatureGate: true },
+  });
+
+  let resultIndex = await promiseResultWithMenuButton();
+  await UrlbarTestUtils.openResultMenu(window, { resultIndex, byMouse: true });
+  let items = await promiseMenuDescription();
+  Assert.ok(
+    items.some(item => item.openIn),
+    "The menu opens the result in a new target while enrolled"
+  );
+  gURLBar.view.resultMenu.hide(undefined, { force: true });
+  gURLBar.view.close();
+
+  await doCleanup();
+
+  resultIndex = await promiseResultWithMenuButton();
+  await UrlbarTestUtils.openResultMenu(window, { resultIndex, byMouse: true });
+  items = await promiseMenuDescription();
+  Assert.ok(
+    items.every(item => !item.openIn),
+    "The menu doesn't open the result in a new target after unenrolling"
+  );
+  gURLBar.view.resultMenu.hide(undefined, { force: true });
+
+  gURLBar.view.close();
+  await PlacesUtils.history.clear();
+  await SpecialPowers.popPrefEnv();
+});
+
+add_task(async function context_menu_nimbus() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["browser.urlbar.contextMenu.featureGate", false]],
+  });
+  info("Sanity check that the context menu doesn't open");
+  await assertNoContextMenuOnFirstResult();
+
+  await ExperimentAPI.ready();
+  let doCleanup = await NimbusTestUtils.enrollWithFeatureConfig({
+    featureId: "urlbar",
+    value: { contextMenuFeatureGate: true },
+  });
+
+  let menu = await openContextMenuOnFirstResult();
+  Assert.ok(menu.open, "The menu opens on right-click while enrolled");
+  menu.hide(undefined, { force: true });
+  gURLBar.view.close();
+
+  await doCleanup();
+  info("Check that the context menu doesn't open after unenrolling");
+  await assertNoContextMenuOnFirstResult();
+  await SpecialPowers.popPrefEnv();
+});
+
+add_task(async function keep_urlbar_state_on_open_in_background_tab() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["browser.tabs.loadInBackground", true]],
+  });
+  let testSearchEngine = await SearchTestUtils.installSearchExtension(
+    { name: "TestEngine" },
+    { skipUnload: true }
+  );
+
+  await UrlbarTestUtils.activateSearchModeSwitcherItem(
+    window,
+    "panel-item[data-engine-name=TestEngine]"
+  );
+  await UrlbarTestUtils.promiseAutocompleteResultPopup({
+    value: "foo",
+    window,
+    fireInputEvent: true,
+  });
+
+  let { element } = await UrlbarTestUtils.getDetailsOfResultAt(window, 0);
+  let menu = await openContextMenu(element.row);
+  let onNewTab = BrowserTestUtils.waitForNewTab(
+    gBrowser,
+    "https://example.com/?q=foo"
+  );
+  menu.querySelector("[data-open-in=tab]").click();
+  let newTab = await onNewTab;
+
+  Assert.notEqual(newTab, gBrowser.selectedTab);
+  Assert.ok(gURLBar.view.isOpen);
+  Assert.equal(gURLBar.value, "foo");
+  await UrlbarTestUtils.assertSearchMode(window, {
+    engineName: "TestEngine",
+    entry: "searchbutton",
+  });
+
+  BrowserTestUtils.removeTab(newTab);
+  await UrlbarTestUtils.exitSearchMode(window);
+  gURLBar.view.close();
+  await testSearchEngine.unload();
+  await SpecialPowers.popPrefEnv();
+});
+
+add_task(async function keep_urlbar_value_on_open_result_in_background_tab() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["browser.tabs.loadInBackground", true]],
+  });
+  let provider = new UrlbarTestUtils.TestProvider({
+    results: ["https://example.com/result1", "https://example.com/result2"].map(
+      url =>
+        new UrlbarResult({
+          type: UrlbarShared.RESULT_TYPE.URL,
+          source: UrlbarShared.RESULT_SOURCE.HISTORY,
+          payload: { url, title: url },
+        })
+    ),
+    priority: 2,
+  });
+  let providersManager = ProvidersManager.getInstanceForSap("urlbar");
+  providersManager.registerProvider(provider);
+
+  let openInBackgroundTab = async index => {
+    let { element, url } = await UrlbarTestUtils.getDetailsOfResultAt(
+      window,
+      index
+    );
+    let menu = await openContextMenu(element.row);
+    let onNewTab = BrowserTestUtils.waitForNewTab(gBrowser, url);
+    menu.querySelector("[data-open-in=tab]").click();
+    let newTab = await onNewTab;
+    Assert.notEqual(newTab, gBrowser.selectedTab);
+    Assert.ok(gURLBar.view.isOpen);
+    BrowserTestUtils.removeTab(newTab);
+    return url;
+  };
+
+  info("Test with empty string");
+  await UrlbarTestUtils.promiseAutocompleteResultPopup({
+    value: "",
+    window,
+    fireInputEvent: true,
+  });
+  Assert.equal(await openInBackgroundTab(0), "https://example.com/result1");
+  Assert.equal(gURLBar.value, "");
+  gURLBar.view.close();
+
+  info("Test with some chars");
+  await UrlbarTestUtils.promiseAutocompleteResultPopup({
+    value: "test",
+    window,
+    fireInputEvent: true,
+  });
+  Assert.equal(await openInBackgroundTab(0), "https://example.com/result1");
+  Assert.equal(gURLBar.value, "test");
+  gURLBar.view.close();
+
+  info("Test after selecting a result by the arrow key");
+  await UrlbarTestUtils.promiseAutocompleteResultPopup({
+    value: "test",
+    window,
+    fireInputEvent: true,
+  });
+  EventUtils.synthesizeKey("KEY_ArrowDown");
+  Assert.equal(gURLBar.value, "https://example.com/result1");
+  Assert.equal(await openInBackgroundTab(1), "https://example.com/result2");
+  Assert.equal(gURLBar.value, "https://example.com/result1");
+  gURLBar.view.close();
+
+  providersManager.unregisterProvider(provider);
+  await SpecialPowers.popPrefEnv();
 });
 
 // Returns the menu's items as the command or open-in target each one picks, in
@@ -753,12 +935,37 @@ async function openContextMenu(row) {
   let menu = gURLBar.view.resultMenu;
 
   let onShown = BrowserTestUtils.waitForEvent(menu, "shown");
+  AccessibilityUtils.setEnv({ labelRule: false });
   for (let type of ["mousedown", "contextmenu", "mouseup"]) {
     EventUtils.synthesizeMouseAtCenter(row, { button: 2, type });
   }
+  AccessibilityUtils.resetEnv();
   await onShown;
 
   return menu;
+}
+
+async function assertNoContextMenuOnFirstResult() {
+  await UrlbarTestUtils.promiseAutocompleteResultPopup({
+    value: "exa",
+    window,
+    fireInputEvent: true,
+  });
+  let { element } = await UrlbarTestUtils.getDetailsOfResultAt(window, 0);
+  let onContextMenu = BrowserTestUtils.waitForEvent(window, "contextmenu");
+  let menuShown = false;
+  let menuListener = () => {
+    menuShown = true;
+  };
+  window.addEventListener("showing", menuListener, true);
+  EventUtils.synthesizeMouseAtCenter(element.row, {
+    type: "contextmenu",
+    button: 2,
+  });
+  await onContextMenu;
+  Assert.ok(!menuShown, "A right-click on the result doesn't open the menu");
+  window.removeEventListener("showing", menuListener, true);
+  gURLBar.view.close();
 }
 
 async function openContextMenuOnFirstResult() {

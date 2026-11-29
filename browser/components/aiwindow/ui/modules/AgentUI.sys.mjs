@@ -29,10 +29,9 @@ import {
   AGENT_COMMANDS,
   parseAgentCommand,
 } from "chrome://browser/content/aiwindow/modules/AgentCommands.mjs";
+import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
-const lazy = {};
-
-ChromeUtils.defineESModuleGetters(lazy, {
+const lazy = XPCOMUtils.declareLazy({
   MonitorAgent:
     "moz-src:///browser/components/aiwindow/models/agents/MonitorAgent.sys.mjs",
   MonitorUIUtils:
@@ -49,20 +48,13 @@ ChromeUtils.defineESModuleGetters(lazy, {
     "moz-src:///browser/components/aiwindow/models/agents/Monitor.sys.mjs",
   isAllowedWatchUrl:
     "moz-src:///browser/components/aiwindow/models/agents/Monitor.sys.mjs",
+  console: () =>
+    console.createInstance({
+      logModule: "AgentUI",
+      maxLogLevelPref: "browser.smartwindow.agentUI.logLevel",
+    }),
+  l10n: () => new Localization(["preview/aiWindow.ftl"], true),
 });
-
-ChromeUtils.defineLazyGetter(lazy, "console", () =>
-  console.createInstance({
-    logModule: "AgentUI",
-    maxLogLevelPref: "browser.smartwindow.agentUI.logLevel",
-  })
-);
-
-ChromeUtils.defineLazyGetter(
-  lazy,
-  "l10n",
-  () => new Localization(["preview/aiWindow.ftl"], true)
-);
 
 /**
  * uiType values rendered as agent cards in chat
@@ -91,6 +83,8 @@ const DEFAULT_MONITOR_CHECK_MINUTES = 60;
 const PREF_AGENT_ENABLED = "browser.smartwindow.agent.enabled";
 // Address of the tasks page, passed to chat messages as the $url variable.
 const TASKS_PAGE_URL = "about:smartwindowtasks";
+// Schedule frequencies the card offers, each with its own chat confirmation.
+const CARD_FREQUENCIES = Object.freeze(["daily", "weekly"]);
 
 /**
  * Actions of the outcomes the model is told about when the user acts on a
@@ -121,6 +115,11 @@ const MONITOR_OUTCOME_DESCRIPTIONS = Object.freeze({
 
 // Most entries kept in a monitor's log. The "created" entry is always kept.
 const MAX_MONITOR_LOG_ENTRIES = 10;
+
+const MONITOR_STATUS_L10N_IDS = Object.freeze({
+  watching: "smartwindow-agent-monitor-status-watching",
+  paused: "smartwindow-agent-monitor-status-paused",
+});
 
 /**
  * Handles interactive updates from agent cards embedded in chat
@@ -162,7 +161,10 @@ export class AgentUI {
    * @private
    */
   static #UPDATE_TYPE_HANDLERS = {
-    /* TODO: Bug 2060609 - match naming monitor -> watch */
+    /*
+     * "watch" is the user-facing name for the task command, and the code
+     * calls it Monitor, so searching for one misses the other.
+     */
     [AGENT_UPDATE_TYPES.CREATE_WATCH]: this.handleCreateMonitor.bind(this),
     [AGENT_UPDATE_TYPES.CANCEL_WATCH]: this.#handleCancelMonitor.bind(this),
     [AGENT_UPDATE_TYPES.UPDATE_WATCH]: this.#handleUpdateMonitor.bind(this),
@@ -265,6 +267,13 @@ export class AgentUI {
    * @returns {Promise<boolean>}
    */
   static async handleCreateMonitor({ message, updateData, conversation }) {
+    if (!CARD_FREQUENCIES.includes(updateData?.schedule?.frequency)) {
+      lazy.console.warn(
+        "AgentUI: cannot create a monitor without a daily or weekly schedule"
+      );
+      return false;
+    }
+
     const agent = message?.toolUIData?.properties?.agent ?? {};
     const args = this.#buildMonitorArgs(updateData, agent);
 
@@ -289,13 +298,13 @@ export class AgentUI {
     const watchUrlTitles = await lazy.MonitorUIUtils.resolveWatchUrlTitles(
       args.watchUrls
     );
+    const { l10nId, args: scheduleArgs } = this.#scheduleConfirmationL10n(
+      updateData?.schedule
+    );
     this.#setMessageL10n(
       message,
-      "smartwindow-agent-monitor-watching",
-      {
-        monitorName,
-        schedule: this.#formatScheduleSummary(updateData?.schedule),
-      },
+      l10nId,
+      { monitorName, ...scheduleArgs },
       { l10nName: "tasks", href: TASKS_PAGE_URL }
     );
     await this.#reportMonitorCreated(message, conversation, monitorId);
@@ -312,6 +321,7 @@ export class AgentUI {
           watchUrlTitles,
           condition: args.prompt,
           status: this.#statusForKind("watching"),
+          checkLimit: lazy.MonitorAgent.checkLimit(),
           schedule: updateData?.schedule,
           expanded: updateData?.autoExpandAndCheck === true, // Auto-expand if requested
         },
@@ -322,7 +332,8 @@ export class AgentUI {
     conversation.emit("chat-conversation:message-complete", message);
 
     // If auto-expand and check was requested, trigger a check-now after a short delay
-    if (updateData?.autoExpandAndCheck) {
+    // A new card checks itself straight away, which the service would only refuse
+    if (updateData?.autoExpandAndCheck && !lazy.MonitorAgent.checkLimit()) {
       // Wait for the UI to update
       Services.tm.dispatchToMainThread(async () => {
         try {
@@ -535,8 +546,12 @@ export class AgentUI {
     try {
       await lazy.MonitorAgent.runNow(id);
     } catch (error) {
-      lazy.console.error("AgentUI: failed to run monitor", error);
-      return false;
+      // A refusal is not a failure to report. The limit landed after the card
+      // rendered, so syncing below is what disables the button.
+      if (error.name !== "MonitorAgentLimitedError") {
+        lazy.console.error("AgentUI: failed to run monitor", error);
+        return false;
+      }
     }
 
     // The manual run fires MONITOR_AGENTS_CHANGED_TOPIC but sync this
@@ -682,8 +697,13 @@ export class AgentUI {
     const history = (monitor.history ?? [])
       .filter(entry => entry.status === "success" || entry.status === "error")
       .reverse();
+    const checkLimit = monitor.checkLimit ?? null;
 
-    if (JSON.stringify(history) === JSON.stringify(agent.history ?? [])) {
+    if (
+      JSON.stringify(history) === JSON.stringify(agent.history ?? []) &&
+      checkLimit?.until === agent.checkLimit?.until &&
+      checkLimit?.errorCode === agent.checkLimit?.errorCode
+    ) {
       return false;
     }
 
@@ -691,7 +711,7 @@ export class AgentUI {
       ...message.toolUIData,
       properties: {
         ...message.toolUIData.properties,
-        agent: { ...agent, history },
+        agent: { ...agent, history, checkLimit },
       },
     };
     return true;
@@ -926,9 +946,7 @@ export class AgentUI {
    */
   static #statusForKind(kind) {
     return {
-      label: lazy.l10n.formatValueSync(
-        `smartwindow-agent-monitor-status-${kind}`
-      ),
+      label: lazy.l10n.formatValueSync(MONITOR_STATUS_L10N_IDS[kind]),
       kind,
     };
   }
@@ -980,37 +998,34 @@ export class AgentUI {
   }
 
   /**
-   * Formats a localized, readable cadence for a schedule (e.g.
-   * "daily at 9:00 AM" or "weekly on Monday at 9:00 AM")
+   * Picks the chat confirmation message for a schedule and its schedule args.
+   * The time is saved as "HH:MM" rather than a timestamp, so ai-chat-content
+   * can put it on the local clock the schedule runs on when it renders.
+   * handleCreateMonitor only accepts CARD_FREQUENCIES, and
+   * #buildSchedule has already validated the time and weekday.
    *
    * @param {object} [schedule] - '{ frequency: "daily"|"weekly", time: "HH:MM",
    *   weekday: string }' from the card submit event
-   * @returns {string} The localized cadence
+   * @returns {{l10nId: string, args: object}}
    * @private
    */
-  static #formatScheduleSummary(schedule) {
-    const [hour, minute] = String(schedule?.time ?? "")
-      .split(":")
-      .map(Number);
-    if (!Number.isInteger(hour) || !Number.isInteger(minute)) {
-      return "";
+  static #scheduleConfirmationL10n(schedule) {
+    switch (schedule?.frequency) {
+      case "weekly":
+        return {
+          l10nId: "smartwindow-agent-monitor-watching-weekly",
+          args: {
+            scheduleTime: schedule.time,
+            weekday: Number(schedule.weekday),
+          },
+        };
+      case "daily":
+      default:
+        return {
+          l10nId: "smartwindow-agent-monitor-watching-daily",
+          args: { scheduleTime: schedule?.time },
+        };
     }
-    const when = new Date();
-    when.setHours(hour, minute, 0, 0);
-    if (schedule.frequency === "weekly") {
-      const offset = (Number(schedule.weekday) - when.getDay() + 7) % 7;
-      when.setDate(when.getDate() + offset);
-      return lazy.l10n.formatValueSync(
-        "smartwindow-agent-monitor-schedule-weekly",
-        // DATETIME needs a numeric timestamp
-        { time: when.getTime() }
-      );
-    }
-    return lazy.l10n.formatValueSync(
-      "smartwindow-agent-monitor-schedule-daily",
-      // DATETIME needs a numeric timestamp
-      { time: when.getTime() }
-    );
   }
 
   /**

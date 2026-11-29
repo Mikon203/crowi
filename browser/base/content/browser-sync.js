@@ -1396,6 +1396,15 @@ var gSync = {
       ) {
         this.updateAllUI(state);
       }
+    } else if (
+      this._hasSignedOutOfSync &&
+      document.documentElement.getAttribute("fxastatus") == "not_configured"
+    ) {
+      // UIState only notifies once ready if the status changed from its
+      // not-configured default, so a signed-out user would never get an
+      // update. Start from that default unless startup guessed a signed-in
+      // user, who will be notified.
+      this.updateAllUI(UIState.get());
     }
   },
 
@@ -1453,11 +1462,11 @@ var gSync = {
     // due to a timing error. The fluent label attribute was being applied
     // after we had updated appMenuLabel and thus displayed an incorrect
     // label for signed in users.
-    const novaFxaLabel = PanelMultiView.getViewNode(
+    const fxaSignInButton = PanelMultiView.getViewNode(
       document,
       "appMenu-nova-fxa-label"
     );
-    const [headerDesc, headerText, novaSignIn] =
+    const [headerDesc, headerText, signInLabel] =
       this.fluentStrings.formatValuesSync([
         "appmenu-fxa-signed-in-label",
         "appmenu-fxa-sync-and-save-data2",
@@ -1465,8 +1474,8 @@ var gSync = {
       ]);
     appMenuHeaderDescription.value = headerDesc;
     appMenuHeaderText.textContent = headerText;
-    if (novaFxaLabel) {
-      novaFxaLabel.label = novaSignIn;
+    if (fxaSignInButton) {
+      fxaSignInButton.label = signInLabel;
     }
 
     // The signed-out row's copy comes from sync.ftl, which is only inserted
@@ -3479,15 +3488,8 @@ var gSync = {
     );
 
     let hasOnlyMobileTargets = this.hasOnlyMobileSendTabTargets();
-    let sendLinkToDevice = document.getElementById("context-sendlinktodevice");
     let sendPageToDevice = document.getElementById("context-sendpagetodevice");
 
-    sendLinkToDevice.setAttribute(
-      "data-l10n-id",
-      hasOnlyMobileTargets
-        ? "main-context-menu-link-send-to-mobile"
-        : "main-context-menu-link-send-to-device"
-    );
     sendPageToDevice.setAttribute(
       "data-l10n-id",
       hasOnlyMobileTargets

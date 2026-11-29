@@ -17,6 +17,7 @@
 #include "nsCOMPtr.h"
 #include "nsComboboxControlFrame.h"
 #include "nsContainerFrame.h"
+#include "nsContentUtils.h"
 #include "nsListControlFrame.h"
 
 using namespace mozilla::a11y;
@@ -130,11 +131,11 @@ ENameValueFlag HTMLSelectOptionAccessible::NativeName(nsString& aName) const {
     if (!aName.IsEmpty()) {
       return eNameOK;
     }
-    option->GetText(aName);
+    nsContentUtils::GetHTMLAwareTextContent(*option, AltText::Include, aName);
     return eNameFromSubtree;
   }
   if (auto* group = dom::HTMLOptGroupElement::FromNode(mContent)) {
-    group->GetLabel(aName);
+    group->GetRenderedLabel(aName);
     return aName.IsEmpty() ? eNameOK : eNameFromSubtree;
   }
   MOZ_ASSERT_UNREACHABLE("What content do we have?");
@@ -288,8 +289,7 @@ uint64_t HTMLComboboxAccessible::NativeState() const {
   // Get focus status from base class
   uint64_t state = LocalAccessible::NativeState();
 
-  nsComboboxControlFrame* comboFrame = do_QueryFrame(GetFrame());
-  if (comboFrame && comboFrame->IsDroppedDown()) {
+  if (Elm()->State().HasState(dom::ElementState::OPEN)) {
     state |= states::EXPANDED;
   }
 
@@ -297,29 +297,12 @@ uint64_t HTMLComboboxAccessible::NativeState() const {
   return state;
 }
 
-EDescriptionValueFlag HTMLComboboxAccessible::Description(
-    nsString& aDescription) const {
-  aDescription.Truncate();
-  // First check to see if combo box itself has a description, perhaps through
-  // tooltip (title attribute) or via aria-describedby
-  EDescriptionValueFlag descFlag = LocalAccessible::Description(aDescription);
-  if (!aDescription.IsEmpty()) {
-    return descFlag;
-  }
-
-  // Otherwise use description of selected option.
-  LocalAccessible* option = SelectedOption();
-  if (option) {
-    return option->Description(aDescription);
-  }
-
-  return eDescriptionOK;
-}
-
 void HTMLComboboxAccessible::Value(nsString& aValue) const {
-  // Use accessible name of selected option.
-  LocalAccessible* option = SelectedOption();
-  if (option) option->Name(aValue);
+  HTMLSelectElement* select = HTMLSelectElement::FromNode(mContent);
+
+  if (HTMLOptionElement* option = select->GetSelectedOption()) {
+    option->GetRenderedLabel(aValue, AltText::Include);
+  }
 }
 
 bool HTMLComboboxAccessible::HasPrimaryAction() const { return true; }
@@ -396,6 +379,22 @@ LocalAccessible* HTMLComboboxAccessible::SelectedOption() const {
   }
 
   return nullptr;
+}
+
+// static
+void HTMLComboboxAccessible::SelectedOptionLabelMaybeChanged(
+    DocAccessible* aDoc, nsIContent* aContent) {
+  if (auto option = dom::HTMLOptionElement::FromNode(aContent)) {
+    if (option->Selected()) {
+      if (LocalAccessible* selectAcc =
+              aDoc->GetAccessible(option->GetSelect())) {
+        // If the option is selected (showing or not), emit a text value
+        // change event on the combobox.
+        aDoc->FireDelayedEvent(nsIAccessibleEvent::EVENT_TEXT_VALUE_CHANGE,
+                               selectAcc);
+      }
+    }
+  }
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -198,11 +198,10 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
     }
 
     /**
-     * Set whether the to report the full bit depth of the device.
+     * Set whether to report the full bit depth of the device.
      *
-     * <p>By default, 24 bits are reported for high memory devices and 16 bits for low memory
-     * devices. If set to true, the device's maximum bit depth is reported. On most modern devices
-     * this will be 32 bit screen depth.
+     * <p>By default, 24 bits are reported, covering only the color channels. If set to true, 32
+     * bits are reported, which also includes the alpha channel.
      *
      * @param enable A flag determining whether maximum screen depth should be used.
      * @return This Builder.
@@ -353,6 +352,19 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
      */
     public @NonNull Builder loginAutofillEnabled(final boolean enabled) {
       getSettings().setLoginAutofillEnabled(enabled);
+      return this;
+    }
+
+    /**
+     * Set whether credit card security codes (CVV) can be captured from web forms and passed to
+     * {@link Autocomplete.StorageDelegate#onCreditCardSave onCreditCardSave}.
+     *
+     * @param enabled A flag determining whether credit card security codes should be captured.
+     * @return The builder instance.
+     */
+    @ExperimentalGeckoViewApi
+    public @NonNull Builder creditCardSecurityCodeEnabled(final boolean enabled) {
+      getSettings().setCreditCardSecurityCodeEnabled(enabled);
       return this;
     }
 
@@ -780,8 +792,8 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
       new Pref<Boolean>("signon.autofillForms", true);
   /* package */ final PrefWithoutDefault<String> mFirefoxRelay =
       new PrefWithoutDefault<>("signon.firefoxRelay.feature");
-  /* package */ final PrefWithoutDefault<String> mIpProtectionAuthProvider =
-      new PrefWithoutDefault<>("toolkit.ipProtection.android.authProvider");
+  /* package */ final Pref<String> mCreditCardSecurityCodeSupported =
+      new Pref<>("extensions.formautofill.creditCards.cvv.supported", "off");
   /* package */ final Pref<Boolean> mAutomaticallyOfferPopup =
       new Pref<Boolean>("browser.translations.automaticallyPopup", true);
   /* package */ final Pref<Boolean> mHttpsOnly =
@@ -2041,6 +2053,29 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
     return this;
   }
 
+  /**
+   * Get whether credit card security codes (CVV) can be captured from web forms.
+   *
+   * @return True if credit card security codes can be captured.
+   */
+  @ExperimentalGeckoViewApi
+  public boolean getCreditCardSecurityCodeEnabled() {
+    return "on".equals(mCreditCardSecurityCodeSupported.get());
+  }
+
+  /**
+   * Set whether credit card security codes (CVV) can be captured from web forms and passed to
+   * {@link Autocomplete.StorageDelegate#onCreditCardSave onCreditCardSave}.
+   *
+   * @param enabled A flag determining whether credit card security codes should be captured.
+   * @return This GeckoRuntimeSettings instance.
+   */
+  @ExperimentalGeckoViewApi
+  public @NonNull GeckoRuntimeSettings setCreditCardSecurityCodeEnabled(final boolean enabled) {
+    mCreditCardSecurityCodeSupported.commit(enabled ? "on" : "off");
+    return this;
+  }
+
   /** Firefox Relay state definitions. */
   @Retention(RetentionPolicy.SOURCE)
   @StringDef(
@@ -2090,46 +2125,6 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
   public @NonNull GeckoRuntimeSettings setFirefoxRelay(
       @NonNull final @FirefoxRelayMode String state) {
     mFirefoxRelay.commit(state);
-    return this;
-  }
-
-  /** IP Protection auth provider definitions. */
-  @Retention(RetentionPolicy.SOURCE)
-  @StringDef(value = {IP_PROTECTION_AUTH_PROVIDER_FXA, IP_PROTECTION_AUTH_PROVIDER_GPI})
-  public @interface IpProtectionAuthProvider {}
-
-  /** IP Protection authenticates via a Mozilla account (Firefox Accounts). */
-  public static final String IP_PROTECTION_AUTH_PROVIDER_FXA = "fxa";
-
-  /** IP Protection authenticates via Google Play Integrity (GPI). */
-  public static final String IP_PROTECTION_AUTH_PROVIDER_GPI = "gpi";
-
-  /**
-   * Get the IP Protection auth provider.
-   *
-   * <p>This API is experimental because it relies on an exposed pref and will be removed once IP
-   * Protection auth selection no longer depends on it.
-   *
-   * @return The IP Protection auth provider, or null if undefined.
-   */
-  @ExperimentalGeckoViewApi
-  public @Nullable @IpProtectionAuthProvider String getIpProtectionAuthProvider() {
-    return mIpProtectionAuthProvider.get();
-  }
-
-  /**
-   * Set the IP Protection auth provider.
-   *
-   * <p>This API is experimental because it relies on an exposed pref and will be removed once IP
-   * Protection auth selection no longer depends on it.
-   *
-   * @param provider The IP Protection auth provider.
-   * @return This GeckoRuntimeSettings instance.
-   */
-  @ExperimentalGeckoViewApi
-  public @NonNull GeckoRuntimeSettings setIpProtectionAuthProvider(
-      @NonNull final @IpProtectionAuthProvider String provider) {
-    mIpProtectionAuthProvider.commit(provider);
     return this;
   }
 
@@ -2624,12 +2619,8 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
     final String crashHandlerName = source.readString();
     if (crashHandlerName != null) {
       try {
-        @SuppressWarnings("unchecked")
-        final Class<? extends Service> handler =
-            (Class<? extends Service>) Class.forName(crashHandlerName);
-
-        mCrashHandler = handler;
-      } catch (final ClassNotFoundException e) {
+        mCrashHandler = Class.forName(crashHandlerName).asSubclass(Service.class);
+      } catch (final ClassNotFoundException | ClassCastException e) {
       }
     }
 

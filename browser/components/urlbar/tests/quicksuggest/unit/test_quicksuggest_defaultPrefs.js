@@ -51,6 +51,7 @@ const EXPECTED_PREFS_US = {
   ...EXPECTED_PREFS_BASE_US_GB_EU_3,
   "addons.featureGate": true,
   "mdn.featureGate": true,
+  "temporal.featureGate": AppConstants.NIGHTLY_BUILD,
   "yelp.featureGate": true,
 };
 
@@ -72,6 +73,18 @@ const EXPECTED_PREFS_EU_157 = {
   "suggest.quicksuggest.sponsored": true,
   "amp.featureGate": true,
   "wikipedia.featureGate": true,
+};
+
+// Expected prefs for the CA expansion in 162 (bug 2090434)
+const EXPECTED_PREFS_CA_162_EN = {
+  ...EXPECTED_PREFS_EU_157,
+  "temporal.featureGate": AppConstants.NIGHTLY_BUILD,
+};
+const EXPECTED_PREFS_CA_162 = {
+  ...EXPECTED_PREFS_CA_162_EN,
+  "suggest.quicksuggest.sponsored": false,
+  "amp.featureGate": false,
+  "temporal.featureGate": false,
 };
 
 add_setup(async () => {
@@ -268,6 +281,23 @@ add_task(async function primary() {
       region: "AT",
       locale: "xx",
       expectedPrefs: EXPECTED_PREFS_EU_157,
+    },
+
+    // CA expansion in 162 (bug 2090434): sponsored only for `en` locales
+    {
+      region: "CA",
+      locale: "en-CA",
+      expectedPrefs: EXPECTED_PREFS_CA_162_EN,
+    },
+    {
+      region: "CA",
+      locale: "fr",
+      expectedPrefs: EXPECTED_PREFS_CA_162,
+    },
+    {
+      region: "CA",
+      locale: "xx",
+      expectedPrefs: EXPECTED_PREFS_CA_162,
     },
 
     // regions where Suggest should be completely disabled

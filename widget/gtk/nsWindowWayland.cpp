@@ -452,6 +452,28 @@ void nsWindowWaylandToplevel::TransferFocusTo() {
       });
 }
 
+void nsWindowWaylandToplevel::RequestAttention() {
+  LOG("nsWindowWaylandToplevel::RequestAttention()");
+  // Mutter ignores tokens it did not issue, so ask for a real one even though
+  // it can't take focus.
+  auto promise =
+      mozilla::widget::RequestWaylandFocusPromise(/* aUseFocusSource */ false);
+  if (NS_WARN_IF(!promise)) {
+    LOG("  quit, failed to create token promise");
+    return;
+  }
+  promise->Then(
+      GetMainThreadSerialEventTarget(), __func__,
+      /* resolve */
+      [window = RefPtr{this}](nsCString token) {
+        window->FocusWaylandWindow(token.get());
+      },
+      /* reject */
+      [window = RefPtr{this}](bool state) {
+        LOGW("RequestAttention [%p] failed", window.get());
+      });
+}
+
 void nsWindowWaylandToplevel::CreateCompositorVsyncDispatcher() {
   LOG_VSYNC("nsWindowWaylandToplevel::CreateCompositorVsyncDispatcher()");
   if (!mWaylandVsyncSource) {
@@ -477,6 +499,28 @@ RefPtr<VsyncDispatcher> nsWindowWaylandToplevel::GetVsyncDispatcher() {
   return mWaylandVsyncDispatcher;
 }
 
+void nsWindowWaylandToplevel::CreateVSyncSource() {
+  // Initialize the window specific VsyncSource early in order to avoid races
+  // with BrowserParent::UpdateVsyncParentVsyncDispatcher().
+  // Only use for toplevel windows for now, see bug 1619246.
+  if (StaticPrefs::widget_wayland_vsync_enabled_AtStartup() &&
+      IsTopLevelWidget()) {
+    LOG_VSYNC("  create WaylandVsyncSource");
+    mWaylandVsyncSource = new WaylandVsyncSource(this);
+    mWaylandVsyncSource->Init();
+    mWaylandVsyncDispatcher = new VsyncDispatcher(mWaylandVsyncSource);
+    mWaylandVsyncSource->EnableVSyncSource();
+  }
+}
+
+void nsWindowWaylandToplevel::DeleteVSyncSource() {
+  if (mWaylandVsyncSource) {
+    mWaylandVsyncSource->Shutdown();
+    mWaylandVsyncSource = nullptr;
+  }
+  mWaylandVsyncDispatcher = nullptr;
+}
+
 void nsWindowWaylandToplevel::EnableVSyncSource() {
   if (mWaylandVsyncSource) {
     mWaylandVsyncSource->EnableVSyncSource();
@@ -495,10 +539,12 @@ void nsWindowWaylandToplevel::WatchHiddenVSyncSource() {
   }
 }
 
-bool nsWindowWaylandToplevel::IsPipWindow() const {
-  return mPiPType == PiPType::MediaPiP &&
-         StaticPrefs::widget_wayland_experimental_pip_enabled_AtStartup() &&
-         GdkIsWaylandDisplay() && WaylandDisplayGet()->GetPipShell();
+bool nsWindowWaylandToplevel::IsNativePipWindow() const {
+  static bool sIsNativePIPSupported = [&]() {
+    return StaticPrefs::widget_wayland_experimental_pip_enabled_AtStartup() &&
+           GdkIsWaylandDisplay() && WaylandDisplayGet()->GetPipShell();
+  }();
+  return mPiPType == PiPType::MediaPiP && sIsNativePIPSupported;
 }
 
 // ----------------------------------------------------------------------
@@ -919,7 +965,7 @@ void nsWindowWaylandPopup::WaylandPopupCloseOrphanedPopups() {
   nsWindowWaylandPopup* popup = this;
   bool dangling = false;
   while (popup) {
-    if (!dangling && !MOZ_WL_SURFACE(popup->GetMozContainer())->IsVisible()) {
+    if (!dangling && !popup->GetWaylandSurface()->IsVisible()) {
       LOG("  popup [%p] is waiting to show, close all child popups", popup);
       dangling = true;
     } else if (dangling) {

@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/* global gBrowser, gURLBar, MozXULElement, openTrustedLinkIn,
+/* global gBrowser, MozXULElement, openTrustedLinkIn,
    SidebarController */
 
 const { TabMetrics } = ChromeUtils.importESModule(
@@ -257,11 +257,7 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
 
       <html:div id="tab-group-main" class="panel-subview-body">
         <html:div id="tab-group-properties-and-actions">
-          <html:div
-            class="tab-group-editor-swatches"
-            role="radiogroup"
-            data-l10n-id="tab-group-editor-color-selector"
-          />
+          <html:div id="tab-group-editor-swatches-placeholder" />
 
           <toolbarseparator class="tab-group-edit-mode-only"/>
 
@@ -333,7 +329,6 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
   #nameContainer;
   #nameField;
   #panel;
-  #swatches;
   #swatchesContainer;
   #defaultActions;
   #suggestionState = MozTabbrowserTabGroupMenu.State.CREATE_STANDARD_INITIAL;
@@ -428,7 +423,6 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
         this.#nameField.blur();
       }
     });
-    this.#swatchesContainer = this.querySelector(".tab-group-editor-swatches");
     this.#createTabGroupHeading = this.querySelector(
       "#tab-group-editor-title-create"
     );
@@ -441,8 +435,6 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
       "#tab-group-properties-and-actions"
     );
     this.#initSuggestions();
-
-    this.#populateSwatches();
 
     this.#cancelButton.addEventListener("click", () => {
       this.#handleMlTelemetry("cancel");
@@ -554,7 +546,6 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
     this.panel.addEventListener("popupshown", this);
     this.panel.addEventListener("popuphidden", this);
     this.panel.addEventListener("keypress", this);
-    this.#swatchesContainer.addEventListener("change", this);
     Glean.tabgroup.smartTabEnabled.set(this.smartTabGroupsPrefEnabled);
   }
 
@@ -758,37 +749,54 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
     this.#smartTabGroupsInitiated = true;
   }
 
+  #initSwatches() {
+    if (this.#swatchesContainer) {
+      return;
+    }
+    let picker = /** @type {MozVisualPicker} */ (
+      document.createElement("moz-visual-picker")
+    );
+
+    picker.name = "tab-group-color";
+    picker.classList.add("tab-group-editor-swatches");
+    picker.setAttribute("data-l10n-id", "tab-group-editor-color-selector");
+    picker.addEventListener("change", this);
+    this.querySelector("#tab-group-editor-swatches-placeholder").replaceWith(
+      picker
+    );
+    this.#swatchesContainer = picker;
+    this.#populateSwatches();
+  }
+
   #populateSwatches() {
     this.#clearSwatches();
     for (let colorCode of MozTabbrowserTabGroupMenu.COLORS) {
-      let input = document.createElement("input");
-      input.id = `tab-group-editor-swatch-${colorCode}`;
-      input.type = "radio";
-      input.name = "tab-group-color";
-      input.value = colorCode;
-      let label = document.createElement("label");
-      label.classList.add("tab-group-editor-swatch");
-      label.setAttribute(
+      let item = /** @type {MozVisualPickerItem} */ (
+        document.createElement("moz-visual-picker-item")
+      );
+      item.id = `tab-group-editor-swatch-${colorCode}`;
+      item.value = colorCode;
+      let swatch = document.createElement("span");
+      swatch.classList.add("tab-group-editor-swatch");
+      swatch.setAttribute(
         "data-l10n-id",
         MozTabbrowserTabGroupMenu.MESSAGE_IDS[colorCode]
       );
-      label.htmlFor = input.id;
-      label.style.setProperty(
+      swatch.style.setProperty(
         "--tabgroup-swatch-color",
         `var(--tab-group-${colorCode})`
       );
-      label.style.setProperty(
+      swatch.style.setProperty(
         "--tabgroup-swatch-color-invert",
         `var(--tab-group-${colorCode}-invert)`
       );
-      this.#swatchesContainer.append(input, label);
-      this.#swatches.push(input);
+      item.append(swatch);
+      this.#swatchesContainer.append(item);
     }
   }
 
   #clearSwatches() {
     this.#swatchesContainer.innerHTML = "";
-    this.#swatches = [];
   }
 
   get createMode() {
@@ -815,15 +823,10 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
   }
 
   set activeGroup(group) {
+    this.#initSwatches();
     this.#activeGroup = group;
     this.#nameField.value = group ? group.label : "";
-    this.#swatches.forEach(node => {
-      if (group && node.value == group.color) {
-        node.checked = true;
-      } else {
-        node.checked = false;
-      }
-    });
+    this.#swatchesContainer.value = group ? group.color : null;
   }
 
   get nextUnusedColor() {
@@ -851,8 +854,8 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
   get #panelPosition() {
     if (gBrowser.tabContainer.verticalMode) {
       return SidebarController._positionStart
-        ? "topleft topright"
-        : "topright topleft";
+        ? "topright topleft"
+        : "topleft topright";
     }
     return "bottomleft topleft";
   }
@@ -1090,13 +1093,13 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
   }
 
   /**
-   * change handler for color input
+   * change handler for the color picker
    */
   on_change(aEvent) {
     if (aEvent.target.name != "tab-group-color") {
       return;
     }
-    if (this.activeGroup) {
+    if (this.activeGroup && this.activeGroup.color != aEvent.target.value) {
       this.activeGroup.color = aEvent.target.value;
       Glean.tabgroup.groupInteractions.change_color.add(1);
     }
@@ -1130,7 +1133,7 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
       let shareableURL = lazy.BrowserUtils.getShareableURL(browser.currentURI);
       if (shareableURL) {
         links.push({
-          url: gURLBar.makeURIReadable(shareableURL).displaySpec,
+          url: lazy.BrowserUtils.getExposableURI(shareableURL).displaySpec,
           title: browser.contentTitle,
         });
       }
@@ -1190,10 +1193,7 @@ export class MozTabbrowserTabGroupMenu extends MozXULElement {
 
     this.#nameField.disabled = state;
 
-    const swatches = this.#swatchesContainer.querySelectorAll("input");
-    swatches.forEach(input => {
-      input.disabled = state;
-    });
+    this.#swatchesContainer.disabled = state;
   }
 
   async #handleFirstDownloadAndSuggest() {

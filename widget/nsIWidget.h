@@ -18,6 +18,7 @@
 #include "mozilla/Maybe.h"
 #include "mozilla/RefPtr.h"
 #include "mozilla/TimeStamp.h"
+#include "mozilla/TouchSwipeState.h"
 #include "mozilla/TypedEnumBits.h"
 #include "mozilla/UniquePtr.h"
 #include "mozilla/gfx/Matrix.h"
@@ -287,6 +288,25 @@ enum nsCursor {  ///(normal cursor,       usually rendered as an arrow)
  * After the OS wakes up, this topic is notified.
  */
 #define NS_WIDGET_WAKE_OBSERVER_TOPIC "wake_notification"
+
+/**
+ * After the user session's screen gets locked, this topic is notified.
+ * Currently only notified on macOS and Windows.
+ */
+#define NS_WIDGET_SCREEN_LOCK_OBSERVER_TOPIC "screen_lock_notification"
+
+/**
+ * After the user session's screen gets unlocked, this topic is notified.
+ * Currently only notified on macOS and Windows.
+ */
+#define NS_WIDGET_SCREEN_UNLOCK_OBSERVER_TOPIC "screen_unlock_notification"
+
+/**
+ * After the screensaver starts, this topic is notified. The screen may or may
+ * not get locked later on. Currently only notified on macOS.
+ */
+#define NS_WIDGET_SCREENSAVER_START_OBSERVER_TOPIC \
+  "screensaver_start_notification"
 
 /**
  * Before the OS suspends the current process, this topic is notified.  Some
@@ -1102,6 +1122,15 @@ class nsIWidget : public nsSupportsWeakReference {
    */
   virtual void SetSupportsNativeFullscreen(bool aSupportsNativeFullscreen) {}
 
+  /**
+   * Keep the user from switching to another application while this window
+   * hides the OS chrome in fullscreen, as a locked down kiosk window does.
+   * Quitting stays available, so the machine can always be recovered.
+   *
+   * Ignored on child widgets and on non-Mac platforms.
+   */
+  virtual void SetPreventAppSwitching(bool aShouldPreventAppSwitching) {}
+
   enum WindowAnimationType {
     eGenericWindowAnimation,
     eDocumentWindowAnimation
@@ -1295,6 +1324,23 @@ class nsIWidget : public nsSupportsWeakReference {
    */
   virtual void* GetNativeData(uint32_t aDataType) = 0;
 
+  /**
+   * Called when APZ tells the swipable directions of the touch block
+   * |aInputBlockId|, which it could not tell synchronously when it received
+   * an input of that block.
+   */
+  void ReceiveTouchSwipableDirections(uint64_t aInputBlockId,
+                                      mozilla::SideBits aSwipableDirections);
+
+  // A structure that groups the statuses from APZ dispatch and content
+  // dispatch.
+  struct ContentAndAPZEventStatus {
+    // Either of these may not be set if the event was not dispatched
+    // to APZ or to content.
+    nsEventStatus mApzStatus = nsEventStatus_eIgnore;
+    nsEventStatus mContentStatus = nsEventStatus_eIgnore;
+  };
+
  protected:
   nsIWidget();
   virtual ~nsIWidget();
@@ -1355,13 +1401,16 @@ class nsIWidget : public nsSupportsWeakReference {
    * be called from the main thread, and if APZ is enabled, that must also be
    * the APZ controller thread.
    */
-  void DispatchTouchInput(mozilla::MultiTouchInput& aInput);
+  ContentAndAPZEventStatus DispatchTouchInput(mozilla::MultiTouchInput& aInput);
 
   void MayStartSwipeForTouchInput(
       const mozilla::MultiTouchInput& aInput,
       const mozilla::layers::APZEventResult& aResult);
   void HandleTouchInputAsSwipe(const mozilla::MultiTouchInput& aInput);
+  bool IsTouchSwipeEnabled() const;
   bool MayTriggerSwipe(const mozilla::MultiTouchInput& aInput);
+  void HandleTouchInputForSwipe(const mozilla::MultiTouchInput& aInput,
+                                const mozilla::layers::APZEventResult& aResult);
 
   /**
    * Dispatch the given PanGestureInput through APZ to Gecko (if APZ is enabled)
@@ -1485,15 +1534,6 @@ class nsIWidget : public nsSupportsWeakReference {
    */
   virtual bool DispatchWindowEvent(mozilla::WidgetGUIEvent& event);
 
-  // A structure that groups the statuses from APZ dispatch and content
-  // dispatch.
-  struct ContentAndAPZEventStatus {
-    // Either of these may not be set if the event was not dispatched
-    // to APZ or to content.
-    nsEventStatus mApzStatus = nsEventStatus_eIgnore;
-    nsEventStatus mContentStatus = nsEventStatus_eIgnore;
-  };
-
   /**
    * Dispatches an event that must be handled by APZ first, when APZ is
    * enabled. If invoked in the child process, it is forwarded to the
@@ -1543,6 +1583,13 @@ class nsIWidget : public nsSupportsWeakReference {
   virtual void SetWindowClass(const nsAString& xulWinType,
                               const nsAString& xulWinClass,
                               const nsAString& xulWinName) {}
+
+  /**
+   * Changes the window class given to SetWindowClass, leaving the window type
+   * and name as they are. Used when the window class changes after the window
+   * has been shown.
+   */
+  virtual void UpdateWindowClass(const nsAString& aXulWinClass) {}
 
   virtual void SetIsEarlyBlankWindow(bool) {}
 
@@ -1704,12 +1751,14 @@ class nsIWidget : public nsSupportsWeakReference {
    *                          In device pixels, the origin at the top left of
    *                          the primary display.
    * @param aNativeMessage    Platform native message.
-   * @param aDeltaX           The delta value for X direction.  If the native
-   *                          message doesn't indicate X direction scrolling,
+   * @param aDeltaX           The delta value for X direction, positive when
+   *                          scrolling to the left.  If the native message
+   *                          doesn't indicate X direction scrolling, this
    *                          this may be ignored.
-   * @param aDeltaY           The delta value for Y direction.  If the native
-   *                          message doesn't indicate Y direction scrolling,
-   *                          this may be ignored.
+   * @param aDeltaY           The delta value for Y direction, positive when
+   *                          scrolling up.  If the native message doesn't
+   *                          indicate Y direction scrolling, this may be
+   *                          ignored.
    * @param aDeltaZ           The delta value for Z direction.  If the native
    *                          message doesn't indicate Z direction scrolling,
    *                          this may be ignored.
@@ -1728,7 +1777,7 @@ class nsIWidget : public nsSupportsWeakReference {
   }
 
   /*
-   * TouchpadGesturePhase states for SynthesizeNativeTouchPadPinch and
+   * TouchpadGesturePhase states for SynthesizeNativeTouchpadPinch and
    * SynthesizeNativeTouchpadPan. Match phase states in nsIDOMWindowUtils.idl.
    */
   enum TouchpadGesturePhase {
@@ -1761,10 +1810,10 @@ class nsIWidget : public nsSupportsWeakReference {
   /*
    * See nsIDOMWindowUtils.sendNativeTouchpadPinch().
    */
-  virtual nsresult SynthesizeNativeTouchPadPinch(
+  virtual nsresult SynthesizeNativeTouchpadPinch(
       TouchpadGesturePhase aEventPhase, float aScale,
       LayoutDeviceIntPoint aPoint, int32_t aModifierFlags) {
-    MOZ_CRASH("SynthesizeNativeTouchPadPinch not implemented on this platform");
+    MOZ_CRASH("SynthesizeNativeTouchpadPinch not implemented on this platform");
     return NS_ERROR_UNEXPECTED;
   }
 
@@ -2442,107 +2491,7 @@ class nsIWidget : public nsSupportsWeakReference {
   PopupType mPopupType;
   SizeConstraints mSizeConstraints;
   bool mHasRemoteContent;
-
-  // TouchSwipeState phase transition:
-  // - Initially Idle:       wait for a MULTITOUCH_START.
-  // - Idle -> Pending:      a MULTITOUCH_START records APZ's swipable
-  //                         directions.
-  // - Pending -> Tracking:  a MULTITOUCH_MOVE passes navigation-direction
-  //                         checks. In this case, APZ drops the block's events
-  //                         and the subsequent touch events are processed as
-  //                         swipe.
-  // - Tracking -> Rejected: a finger is added during swipe. Swipe is canceled
-  //                         and SwipeTracker is cleared.
-  // - Pending -> Rejected:  a finger is added, or a MULTITOUCH_MOVE fails
-  //                         navigation-direction checks.
-  // - Idle -> Rejected:     multiple fingers touch at the same time, or the
-  //                         first finger's touch is consumed by APZ.
-  // - ANY -> Idle:          the last touch ends, or MULTITOUCH_CANCEL resets
-  //                         any phase to the initial Idle state.
-  // Adding a finger and the last touch ending change the phase even if APZ
-  // consumes the event.
-  struct TouchSwipeState {
-    // Nothing until Start() records the first touch point.
-    mozilla::Maybe<ScreenIntPoint> previousTouchPoint;
-    mozilla::SideBits swipableDirections = mozilla::SideBits::eLeftRight;
-    enum class Phase {
-      // Wait for touchstart to determine the swipable directions.
-      Idle,
-      // Swipable directions are known. Wait for movement outside APZ's slop
-      // region, then check whether the movement can start a browser swipe.
-      Pending,
-      // Convert touch movements into pan gesture input for SwipeTracker.
-      Tracking,
-      // Do not reconsider swipe navigation until all touches end or CANCEL
-      // resets the state.
-      Rejected
-    };
-    Phase phase = Phase::Idle;
-    // Swipe-to-nav on touchscreen doesn't support a multi-finger gesture. This
-    // tracks the number of fingers on the screen. It is updated before passing
-    // events to APZ so that it also counts the events APZ consumes.
-    mozilla::layers::TouchCounter touchCounter;
-
-    void AssertCountConsistency() const {
-      const mozilla::DebugOnly<uint32_t> count =
-          touchCounter.GetActiveTouchCount();
-      MOZ_ASSERT((phase == TouchSwipeState::Phase::Idle && count == 0) ||
-                 (phase == TouchSwipeState::Phase::Pending && count == 1) ||
-                 (phase == TouchSwipeState::Phase::Tracking && count == 1) ||
-                 (phase == TouchSwipeState::Phase::Rejected && count > 0));
-    }
-
-    void Start(mozilla::SideBits aSwipableDirections,
-               const ScreenIntPoint& aTouchPoint) {
-      MOZ_ASSERT(phase == Phase::Idle &&
-                     swipableDirections == mozilla::SideBits::eLeftRight,
-                 "This is the start point of touch swipe-to-nav. "
-                 "TouchSwipeState should have an initial state");
-      swipableDirections &= aSwipableDirections;
-      phase = Phase::Pending;
-      previousTouchPoint = mozilla::Some(aTouchPoint);
-    }
-
-    void Reset() { *this = TouchSwipeState{}; }
-
-    ScreenIntPoint GetDelta(const ScreenIntPoint& point) {
-      MOZ_ASSERT(previousTouchPoint.isSome());
-      return point - *previousTouchPoint;
-    }
-
-    // We should not use consumed inputs for swipe operation. But we have
-    // to keep counting the finger and changing phase to avoid inconsistency.
-    // Note that we don't have to call SetBrowserGestureResponse here at
-    // all, because APZ waits for that response only when it receives
-    // MULTITOUCH_MOVE and returns values other than
-    // nsEventStatus_eConsumeNoDefault. See InputQueue::ReceiveTouchInput.
-    void ChangePhaseForConsumedTouchInput() {
-      const auto count = touchCounter.GetActiveTouchCount();
-      switch (phase) {
-        case TouchSwipeState::Phase::Idle:
-          if (count > 0) {
-            // We do not use consumed inputs for swipe operation, even when
-            // MULTITOUCH_START by the first finger reaches here,
-            phase = TouchSwipeState::Phase::Rejected;
-          }
-          return;
-        case TouchSwipeState::Phase::Pending:
-        case TouchSwipeState::Phase::Tracking:
-          if (count == 0) {
-            Reset();
-          } else if (count > 1) {
-            phase = TouchSwipeState::Phase::Rejected;
-          }
-          return;
-        case TouchSwipeState::Phase::Rejected:
-          if (count == 0) {
-            Reset();
-          }
-          return;
-      }
-    }
-  };
-  TouchSwipeState mTouchSwipeState;
+  mozilla::TouchSwipeState mTouchSwipeState;
 
   struct FullscreenSavedState {
     DesktopRect windowRect;

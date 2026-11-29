@@ -6,10 +6,8 @@
 
 #include <dlfcn.h>
 
-#include "WaylandVsyncSource.h"
 #include "WidgetUtilsGtk.h"
 #include "mozilla/StaticPrefs_widget.h"
-#include "mozilla/VsyncDispatcher.h"
 #include "mozilla/gfx/Logging.h"
 #include "mozilla/webrender/WebRenderTypes.h"
 #include "nsAppShell.h"
@@ -134,7 +132,7 @@ void nsWindowWaylandToplevelGtk::FocusWaylandWindow(const char* aTokenID) {
 
 void nsWindowWaylandToplevelGtk::MaybeCreatePipResources() {
   LOG("MaybeCreatePipResources()");
-  if (!IsPipWindow()) {
+  if (!IsNativePipWindow()) {
     return;
   }
 
@@ -193,7 +191,7 @@ void nsWindowWaylandToplevelGtk::ClearPipResources() {
   MozClearPointer(mPipResources.mXdgSurface, xdg_surface_destroy);
 }
 
-bool nsWindowWaylandToplevelGtk::PIPMove() {
+bool nsWindowWaylandToplevelGtk::MovePIP() {
   if (!mPipResources.mPipSurface) {
     return false;
   }
@@ -203,7 +201,7 @@ bool nsWindowWaylandToplevelGtk::PIPMove() {
   return true;
 }
 
-bool nsWindowWaylandToplevelGtk::PIPResize(GdkWindowEdge aEdge) {
+bool nsWindowWaylandToplevelGtk::ResizePIP(GdkWindowEdge aEdge) {
   if (!mPipResources.mPipSurface) {
     return false;
   }
@@ -243,20 +241,7 @@ void nsWindowWaylandToplevelGtk::CreateNative() {
 
   mSurfaceProvider.Initialize(this);
 
-  // Initialize the window specific VsyncSource early in order to avoid races
-  // with BrowserParent::UpdateVsyncParentVsyncDispatcher().
-  // Only use for toplevel windows for now, see bug 1619246.
-
-  if (StaticPrefs::widget_wayland_vsync_enabled_AtStartup() &&
-      IsTopLevelWidget()) {
-    LOG_VSYNC("  create WaylandVsyncSource");
-    mWaylandVsyncSource = new WaylandVsyncSource(this);
-    mWaylandVsyncSource->Init();
-    mWaylandVsyncDispatcher = new VsyncDispatcher(mWaylandVsyncSource);
-    mWaylandVsyncSource->EnableVSyncSource();
-  }
-
-  if (IsPipWindow()) {
+  if (IsNativePipWindow()) {
     // This avoids GTK from managing our top level surface role.
     // We'll handle it manually in OnMap().
     gdk_wayland_window_set_use_custom_surface(GetToplevelGdkWindow());
@@ -265,6 +250,7 @@ void nsWindowWaylandToplevelGtk::CreateNative() {
   mWaitingToSessionRestore =
       IsTopLevelWidget() &&
       nsAppShell::UpdateAndGetSessionState() == eSessionRestoring;
+  mWaitingToFocusRestore = mWaitingToSessionRestore;
 
   LOGVERBOSE("  mWaitingToSessionRestore %d", mWaitingToSessionRestore);
 }
@@ -314,15 +300,6 @@ void nsWindowWaylandToplevelGtk::DestroyNative() {
     mXdgToplevelRealizedID = 0;
   }
   MozClearPointer(mSessionRestoreToken, xdg_toplevel_session_v1_destroy);
-  ClearPipResources();
-
-  // Shut down our local vsync source
-  // Also drops reference to nsWindow::mSurface.
-  if (mWaylandVsyncSource) {
-    mWaylandVsyncSource->Shutdown();
-    mWaylandVsyncSource = nullptr;
-  }
-  mWaylandVsyncDispatcher = nullptr;
   UnlockNativePointer();
 }
 
@@ -343,13 +320,17 @@ void nsWindowWaylandToplevelGtk::NativeShow(bool aAction) {
     LOG("nsWindowWaylandToplevelGtk::NativeShow show\n");
 
     gtk_widget_show(mShell);
-    SetUserTimeAndStartupTokenForActivatedWindow();
-
-    auto token = std::move(mWindowActivationTokenFromEnv);
-    if (!token.IsEmpty()) {
-      FocusWaylandWindow(token.get());
+    if (mWaitingToFocusRestore) {
+      LOG("  waiting to focus restore, not activated");
     } else {
-      TransferFocusTo();
+      SetUserTimeAndStartupTokenForActivatedWindow();
+
+      auto token = std::move(mWindowActivationTokenFromEnv);
+      if (!token.IsEmpty()) {
+        FocusWaylandWindow(token.get());
+      } else {
+        TransferFocusTo();
+      }
     }
     mNeedsShow = false;
   } else {
@@ -395,6 +376,7 @@ bool nsWindowWaylandToplevelGtk::ApplyEnterLeaveMutterWorkaround() {
 }
 
 void nsWindowWaylandToplevelGtk::OnMapNative() { MaybeCreatePipResources(); }
+void nsWindowWaylandToplevelGtk::OnUnmapNative() { ClearPipResources(); }
 
 void nsWindowWaylandToplevelGtk::HideAndRemoveAppPopups() {
   // Hide back-to-front so child popups close before their parents.
@@ -405,6 +387,36 @@ void nsWindowWaylandToplevelGtk::HideAndRemoveAppPopups() {
                            /* aRemoveFromPopupList */ true);
     popup = prev;
   }
+}
+
+bool nsWindowWaylandToplevelGtk::IsFullscreenSupported() {
+  return !IsNativePipWindow();
+}
+
+void nsWindowWaylandToplevelGtk::StartWindowDrag(int aX, int aY, int aTime) {
+  if (IsNativePipWindow()) {
+    if (MovePIP()) {
+      // The ungrab is needed because the compositor won't send a button
+      // release event. GDK may get stuck thinking that the implicit grab is
+      // still active.
+      GdkSeatUngrab(GdkDeviceGetSeat(GdkGetPointer()));
+    }
+    return;
+  }
+  gdk_window_begin_move_drag(GetToplevelGdkWindow(), 1, aX, aY, aTime);
+}
+
+void nsWindowWaylandToplevelGtk::ResizeWindowDrag(GdkWindowEdge aEdge,
+                                                  GdkEventButton* aEvent) {
+  if (ResizePIP(aEdge)) {
+    // The ungrab is needed because the compositor won't send a button release
+    // event. GDK may get stuck thinking that the implicit grab is still
+    // active.
+    GdkSeatUngrab(GdkDeviceGetSeat(GdkGetPointer()));
+    return;
+  }
+  gdk_window_begin_resize_drag(GetToplevelGdkWindow(), aEdge, aEvent->button,
+                               aEvent->x_root, aEvent->y_root, aEvent->time);
 }
 
 // ----------------------------------------------------------------------

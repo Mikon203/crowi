@@ -263,7 +263,7 @@ NS_INTERFACE_MAP_END
 NS_IMPL_CYCLE_COLLECTION_CLASS(BrowserParent)
 
 NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN(BrowserParent)
-  NS_IMPL_CYCLE_COLLECTION_UNLINK(mFrameLoader)
+  NS_IMPL_CYCLE_COLLECTION_UNLINK(mDestroyingFrameLoader)
   NS_IMPL_CYCLE_COLLECTION_UNLINK(mBrowsingContext)
   NS_IMPL_CYCLE_COLLECTION_UNLINK(mFrameElement)
   NS_IMPL_CYCLE_COLLECTION_UNLINK(mBrowserDOMWindow)
@@ -273,7 +273,7 @@ NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN(BrowserParent)
 NS_IMPL_CYCLE_COLLECTION_UNLINK_END
 
 NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN(BrowserParent)
-  NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mFrameLoader)
+  NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mDestroyingFrameLoader)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mBrowsingContext)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mFrameElement)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mBrowserDOMWindow)
@@ -295,7 +295,7 @@ BrowserParent::BrowserParent(ContentParent* aManager, const TabId& aTabId,
       mBrowsingContext(aBrowsingContext),
       mFrameElement(nullptr),
       mBrowserDOMWindow(nullptr),
-      mFrameLoader(nullptr),
+      mDestroyingFrameLoader(nullptr),
       mChromeFlags(aChromeFlags),
       mContentCache(*this),
       mRect(0, 0, 0, 0),
@@ -681,7 +681,17 @@ void BrowserParent::SetOwnerElement(Element* aElement) {
 }
 
 void BrowserParent::CacheFrameLoader(nsFrameLoader* aFrameLoader) {
-  mFrameLoader = aFrameLoader;
+  mDestroyingFrameLoader = aFrameLoader;
+}
+
+void BrowserParent::SetOwnerFrameLoader(nsFrameLoader* aFrameLoader) {
+  mOwnerFrameLoader = aFrameLoader;
+
+  VisitChildren([aFrameLoader](BrowserBridgeParent* aBrowser) {
+    if (auto* browserParent = aBrowser->GetBrowserParent()) {
+      browserParent->SetOwnerFrameLoader(aFrameLoader);
+    }
+  });
 }
 
 void BrowserParent::AddWindowListeners() {
@@ -905,7 +915,7 @@ void BrowserParent::ActorDestroy(ActorDestroyReason why) {
     }
   }
 
-  mFrameLoader = nullptr;
+  mDestroyingFrameLoader = nullptr;
 
   // If we were destroyed due to our ManagedEndpoints being dropped, make a
   // point of showing the subframe crashed UI. We don't fire the full
@@ -1143,9 +1153,7 @@ mozilla::ipc::IPCResult BrowserParent::RecvSetDimensions(
   // Nothing further down keeps the size near the size of the screen that the
   // window is on, so do it here. We allow twice the screen size because the
   // size we get for a screen is not always accurate, on Wayland in particular,
-  // and all we need is to keep the size in a range the window can be given. For
-  // a request that carries inner dimensions this is a looser bound than it
-  // looks, since the outer size is larger.
+  // and all we need is to keep the size in a range the window can be given.
   nsCOMPtr<nsIWidget> mainWidget;
   treeOwnerAsWin->GetMainWidget(getter_AddRefs(mainWidget));
   if (mainWidget) {
@@ -1161,10 +1169,7 @@ mozilla::ipc::IPCResult BrowserParent::RecvSetDimensions(
     }
   }
 
-  // treeOwner is the chrome tree owner, but we wan't the content tree owner.
-  nsCOMPtr<nsIWebBrowserChrome> webBrowserChrome = do_GetInterface(treeOwner);
-  NS_ENSURE_TRUE(webBrowserChrome, IPC_OK());
-  webBrowserChrome->SetDimensions(std::move(aRequest));
+  treeOwnerAsWin->SetDimensions(std::move(aRequest));
   return IPC_OK();
 }
 
@@ -1434,6 +1439,11 @@ void BrowserParent::MouseEnterIntoWidget() {
   mIsMouseEnterIntoWidgetEventSuppressed = true;
 }
 
+struct BrowserParent::SentMouseEventData {
+  nsID mUUID;
+  WidgetMouseEventCommand mCommand;
+};
+
 void BrowserParent::SendRealMouseEvent(WidgetMouseEvent& aMouseOrPointerEvent) {
   if (mIsDestroyed) {
     return;
@@ -1590,17 +1600,31 @@ void BrowserParent::SendRealMouseEvent(WidgetMouseEvent& aMouseOrPointerEvent) {
     return;
   }
 
+  nsID uuid = {};
+  if (aMouseOrPointerEvent.mCommand &&
+      StaticPrefs::dom_event_mouse_xbuttons_enabled()) {
+    MOZ_ASSERT(aMouseOrPointerEvent.mMessage == eMouseUp,
+               "mCommand should only be set for eMouseUp.");
+    MOZ_ASSERT(aMouseOrPointerEvent.mButton == MouseButton::eX1 ||
+                   aMouseOrPointerEvent.mButton == MouseButton::eX2,
+               "mCommand should only be set for X1/X2 button presses.");
+    uuid = nsID::GenerateUUID();
+    SentMouseEventData data{uuid, aMouseOrPointerEvent.mCommand};
+    mWaitingReplyMouseEvents.AppendElement(data);
+  }
+
   DebugOnly<bool> ret =
       isInputPriorityEventEnabled
           ? aMouseOrPointerEvent.mClass == ePointerEventClass
                 ? SendRealPointerButtonEvent(
                       *aMouseOrPointerEvent.AsPointerEvent(), guid, blockId)
-                : SendRealMouseButtonEvent(aMouseOrPointerEvent, guid, blockId)
+                : SendRealMouseButtonEvent(aMouseOrPointerEvent, guid, blockId,
+                                           uuid)
       : aMouseOrPointerEvent.mClass == ePointerEventClass
           ? SendNormalPriorityRealPointerButtonEvent(
                 *aMouseOrPointerEvent.AsPointerEvent(), guid, blockId)
           : SendNormalPriorityRealMouseButtonEvent(aMouseOrPointerEvent, guid,
-                                                   blockId);
+                                                   blockId, uuid);
   NS_WARNING_ASSERTION(ret, "SendRealMouseButtonEvent() failed");
   MOZ_ASSERT(!ret || aMouseOrPointerEvent.HasBeenPostedToRemoteProcess());
 }
@@ -2006,14 +2030,14 @@ mozilla::ipc::IPCResult BrowserParent::RecvSynthesizeNativeTouchPoint(
   return IPC_OK();
 }
 
-mozilla::ipc::IPCResult BrowserParent::RecvSynthesizeNativeTouchPadPinch(
+mozilla::ipc::IPCResult BrowserParent::RecvSynthesizeNativeTouchpadPinch(
     const TouchpadGesturePhase& aEventPhase, const float& aScale,
     const LayoutDeviceIntPoint& aPoint, const int32_t& aModifierFlags) {
   NS_ENSURE_TRUE(xpc::IsInAutomation(), IPC_FAIL(this, "Unexpected event"));
 
   nsCOMPtr<nsIWidget> widget = GetWidget();
   if (widget) {
-    widget->SynthesizeNativeTouchPadPinch(aEventPhase, aScale, aPoint,
+    widget->SynthesizeNativeTouchpadPinch(aEventPhase, aScale, aPoint,
                                           aModifierFlags);
   }
   return IPC_OK();
@@ -2878,6 +2902,35 @@ mozilla::ipc::IPCResult BrowserParent::RecvReplyKeyEvent(
   return IPC_OK();
 }
 
+mozilla::ipc::IPCResult BrowserParent::RecvReplyMouseEvent(bool aPreventDefault,
+                                                           const nsID& aUUID) {
+  MOZ_ASSERT(aUUID != nsID{}, "This should not be sent with zeroed UUID.");
+  // First, check that we are expecting a reply with the UUID
+  // and find the command we should execute as the default action.
+  WidgetMouseEventCommand command;
+  for (const size_t i : IntegerRange(mWaitingReplyMouseEvents.Length())) {
+    const SentMouseEventData& data = mWaitingReplyMouseEvents[i];
+    if (data.mUUID.Equals(aUUID)) {
+      command = data.mCommand;
+      mWaitingReplyMouseEvents.RemoveElementAt(i);
+      break;
+    }
+  }
+  if (NS_WARN_IF(!command)) {
+    return IPC_FAIL(this, "Didn't find mouse event.");
+  }
+  if (aPreventDefault) {
+    // Don't perform default action.
+    return IPC_OK();
+  }
+  RefPtr<nsIWidget> widget = GetWidget();
+  if (NS_WARN_IF(!widget)) {
+    return IPC_OK();
+  }
+  command.Run(widget);
+  return IPC_OK();
+}
+
 mozilla::ipc::IPCResult BrowserParent::RecvAccessKeyNotHandled(
     const WidgetKeyboardEvent& aEvent) {
   NS_ENSURE_TRUE(mFrameElement, IPC_OK());
@@ -3561,13 +3614,8 @@ already_AddRefed<nsFrameLoader> BrowserParent::GetFrameLoader(
     return nullptr;
   }
 
-  if (mFrameLoader) {
-    RefPtr<nsFrameLoader> fl = mFrameLoader;
-    return fl.forget();
-  }
-  RefPtr<Element> frameElement(mFrameElement);
-  RefPtr<nsFrameLoaderOwner> frameLoaderOwner = do_QueryObject(frameElement);
-  return frameLoaderOwner ? frameLoaderOwner->GetFrameLoader() : nullptr;
+  RefPtr<nsFrameLoader> fl = mOwnerFrameLoader.get();
+  return fl.forget();
 }
 
 void BrowserParent::TryCacheDPIAndScale() {
@@ -3683,7 +3731,7 @@ void BrowserParent::SetRenderLayers(bool aEnabled) {
 }
 
 void BrowserParent::SetRenderLayersInternal(bool aEnabled) {
-  (void)SendRenderLayers(aEnabled);
+  (void)SendRenderLayers(aEnabled, NextRenderLayersEpoch());
 
   // Ask the child to repaint/unload layers using the PHangMonitor
   // channel/thread (which may be less congested).

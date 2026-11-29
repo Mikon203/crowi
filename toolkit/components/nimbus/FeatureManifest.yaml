@@ -339,6 +339,12 @@ urlbar:
         pref: browser.urlbar.autoFill.dismissalBlockDurationMs
         branch: user
       description: Duration in ms to block an origin or URL after user dismissal.
+    contextMenuFeatureGate:
+      type: boolean
+      fallbackPref: browser.urlbar.contextMenu.featureGate
+      description: >-
+        Whether a user interaction, such as right-clicking a urlbar result,
+        opens the result's context menu.
     deduplicationEnabled:
       type: boolean
       setPref:
@@ -634,6 +640,12 @@ urlbar:
       description: >-
         When selecting and hovering over certain types of urlbar results,
         replace their URLs with strings that explain why they're shown.
+    resultTargetMenuFeatureGate:
+      type: boolean
+      fallbackPref: browser.urlbar.resultTargetMenu.featureGate
+      description: >-
+        Whether urlbar result menus offer "Open in New Tab", "Open in New
+        Window", etc.
     semanticHistoryEnable:
       type: boolean
       setPref:
@@ -827,14 +839,6 @@ urlbar:
         will be able to click the "Show less frequently" command for weather
         suggestions. If undefined or zero, the user will be able to click the
         command without any limit.
-    weatherUiTreatment:
-      type: int
-      fallbackPref: browser.urlbar.weather.uiTreatment
-      description: >-
-        The UI treatment to use for weather suggestions. Possible values:
-        0: (default) Simplest UI with current temperature and location
-        1: Simpler UI, adds current conditions, high/low, and URL
-        2: Full UI, adds forecast
     wikipediaFeatureGate:
       type: boolean
       fallbackPref: browser.urlbar.wikipedia.featureGate
@@ -1277,6 +1281,20 @@ newtabAdsReporting:
         pref:  browser.newtabpage.activity-stream.discoverystream.reportAds.enabled
       description: >-
         Enable reporting for ads
+    reportAdsNewReasonsEnabled:
+      type: boolean
+      setPref:
+        branch: user
+        pref: browser.newtabpage.activity-stream.discoverystream.reportAds.newReasons.enabled
+      description: >-
+        Enable updated reporting reasons for ads
+    reportTileAdsEnabled:
+      type: boolean
+      setPref:
+        branch: user
+        pref: browser.newtabpage.activity-stream.discoverystream.reportAds.tiles.enabled
+      description: >-
+        Enable reporting for sponsored tiles
 
 newtabContextualContent:
   description: about:newtab contextual content feed
@@ -2373,6 +2391,21 @@ autofill-suppress-unrecognized-autocomplete:
         unclassified: it is offered no dropdown of its own, and it is not
         filled when autofill is triggered from another field in the same form.
 
+autocomplete-remove-records:
+  description: >-
+    Let users remove saved records directly from the autocomplete dropdown.
+  owner: klu@mozilla.com
+  hasExposure: false
+  variables:
+    enabled:
+      type: boolean
+      setPref:
+        branch: default
+        pref: browser.autocomplete.removeRecords.enabled
+      description: >-
+        If true, dropdown entries for saved logins, credit cards, addresses,
+        and form history show an action that removes that record.
+
 autofill-addresses-rust-storage:
   description: Application Services (Rust) storage backend for saved addresses
   owner: dlee@mozilla.com
@@ -2400,6 +2433,32 @@ autofill-credit-cards-rust-storage:
       setPref:
         branch: user
         pref: extensions.formautofill.creditCards.storage.rust.enabled
+
+autofill-credit-cards-drop-undecryptable:
+  description: >-
+    Leave saved credit cards whose number cannot be decrypted out of the
+    migration to the Rust autofill store, instead of failing the migration.
+  owner: dlee@mozilla.com
+  hasExposure: false
+  variables:
+    enabled:
+      description: >-
+        If true, a migration leaves out credit cards whose number cannot be
+        decrypted when another card's number decrypted in the same attempt, or
+        once afterAttempts attempts have failed and the last of them failed to
+        decrypt a card too. If false, such cards fail the migration.
+      type: boolean
+      setPref:
+        branch: user
+        pref: extensions.formautofill.creditCards.storage.rust.dropUndecryptable
+    afterAttempts:
+      description: >-
+        How many migration attempts must have failed before cards whose number
+        cannot be decrypted are left out even when no other card decrypted.
+      type: int
+      setPref:
+        branch: user
+        pref: extensions.formautofill.creditCards.storage.rust.dropUndecryptableAfterAttempts
 
 shellService:
   description: "Interface with OS, e.g., pinning and set default"
@@ -2539,8 +2598,7 @@ privacySecurityMessaging:
   owner: omc-core@mozilla.com
   hasExposure: true
   exposureDescription: >-
-    Exposure is sent when a milestone doorhanger message is seen or when the
-    milestone section of the protections popup is seen.
+    Exposure is sent when the milestone section of the protections popup is seen.
   variables:
     blockingMilestoneMessagingEnabled:
       type: boolean
@@ -2549,8 +2607,7 @@ privacySecurityMessaging:
         pref:  browser.contentblocking.cfr-milestone.enabled
       description: >-
         Enable messaging related to content blocking milestones. Setting to
-        false disables both the milestone doorhanger and the milestone section
-        of the protections popup.
+        false disables the milestone section of the protections popup.
     blockingMilestones:
       type: string
       setPref:
@@ -2559,21 +2616,15 @@ privacySecurityMessaging:
       description: >-
         A JSON array of milestones to trigger messaging for. Milestones are
         defined as the number of times a user has had tracking content blocked,
-        e.g., [1000, 5000, 10000...]. See the pref for default values. The list
-        should typically have 7 entries, because the built-in milestone messages
-        are allowed to show 7 times. If you want more or fewer milestones, you
-        should override the milestone messages by also including a messaging
-        feature in your experiment, so you can include a replacement message
-        with a frequency cap matching the number of milestones. Use a feature
-        like fxms-message-* to do that.
+        e.g., [1000, 5000, 10000...]. See the pref for default values.
     blockingMilestoneUpdateInterval:
       type: int
       setPref:
         branch: user
         pref: browser.contentblocking.cfr-milestone.update-interval
       description: >-
-        How often (in milliseconds) we check if the user is eligible for seeing
-        a milestone doorhanger. 24 hours by default.
+        How often (in milliseconds) we check if the user has reached a new
+        milestone. 24 hours by default.
 
 fullPageTranslation:
   description: This feature opens a popup panel to offer to translate a page.
@@ -3181,6 +3232,14 @@ gleanInternalSdk:
       setPref:
         branch: user
         pref: telemetry.fog.enable_fog_transport
+    applyStoredClientID:
+      type: boolean
+      description: |
+        Whether or not the Glean SDK should apply the value of FOG's backup client ID,
+        in cases where the Glean SDK was unable to find one in its own storage.
+      setPref:
+        branch: user
+        pref: telemetry.fog.apply_stored_client_id
 
 legacyTelemetry:
   description: "Controls for the Legacy Telemetry data collection system"
@@ -3665,6 +3724,12 @@ networkPrioritization:
       setPref:
         branch: default
         pref: "network.http.priority_header.enabled"
+    h3SendInitialPriorityUpdate:
+      description: Whether a PRIORIY_UPDATE frame should be sent on the Http/3 control stream at the beginning of each request.
+      type: boolean
+      setPref:
+        branch: default
+        pref: "network.http.http3.send_initial_priority_update"
     fetchPriority:
       description: Whether fetch priority is enabled
       type: boolean
@@ -3695,18 +3760,12 @@ networkPrioritization:
       setPref:
         branch: default
         pref: "network.http.http3.send_background_tabs_deprioritization"
-    documentPriorityIncremental:
-      description: Sets the incremental flag on the Priority header for document requests
+    priorityIncrementalByDefault:
+      description: Set the incremental flag by default based on the content policy type.
       type: boolean
       setPref:
         branch: default
-        pref: "dom.document_priority.incremental"
-    imagePriorityIncremental:
-      description: Sets the incremental flag on the Priority header for image requests
-      type: boolean
-      setPref:
-        branch: default
-        pref: "image.priority.incremental"
+        pref: "network.http.priority.incremental_by_default"
     imageAdjustLayoutPriority:
       description: Whether the network request priority should be adjusted according the layout and view frame position of each particular image.
       type: boolean
@@ -4335,8 +4394,8 @@ legacyHeartbeat:
   owner: beth@mozilla.com
   hasExposure: false
   schema:
-    uri: "resource://normandy/schemas/LegacyHeartbeat.schema.json"
-    path: "toolkit/components/normandy/schemas/LegacyHeartbeat.schema.json"
+    uri: "chrome://nimbus/content/schemas/LegacyHeartbeat.schema.json"
+    path: "browser/components/nimbus/schemas/LegacyHeartbeat.schema.json"
   variables:
     survey:
       type: json
@@ -5500,6 +5559,22 @@ linkPreviews:
         sub-pref and values objects indicating the desired branch and value
         defaulting to clearing the user branch value.
 
+generatedWidgets:
+  description: >-
+    Custom widgets: lets users create widgets from a prompt with AI and shows
+    the Widget Studio panel in the sidebar.
+  owner: fchasen@mozilla.com
+  hasExposure: false
+  variables:
+    enabled:
+      type: boolean
+      setPref:
+        branch: user
+        pref: browser.widgets.generated.enabled
+      description: >-
+        If true, shows the Widget Studio panel in the sidebar and lets users
+        create widgets.
+
 resourceMonitor:
   description: Resource Monitor sidebar panel
   owner: tthorne@mozilla.com
@@ -5569,6 +5644,11 @@ setToDefaultPrompt:
     message:
       description: Message to show instead of the default prompt
       type: json
+    disablePrompt:
+      description: >-
+        Don't show the startup default browser prompt, either the built-in
+        prompt or the spotlight version.
+      type: boolean
 
 tabNotes:
   description: >-
@@ -5792,6 +5872,21 @@ trackingProtectionExperimentation:
         branch: default
         pref: "privacy.trackingprotection.defer_annotation.enabled"
 
+copyCleanLink:
+  description: >-
+    Firefox Labs opt-in that makes Copy Link strip known tracking parameters
+    and hides the separate Copy Clean Link item.
+  owner: momar@mozilla.com
+  hasExposure: false
+  variables:
+    defaultCleanCopy:
+      type: boolean
+      description: >-
+        Controls whether Copy Link strips tracking parameters by default.
+      setPref:
+        branch: user
+        pref: privacy.query_stripping.strip_on_share.default_clean_copy
+
 contentClassifier:
   description: Controls the content classifier service used by tracking protection.
   owner: bvandersloot@mozilla.com
@@ -6008,6 +6103,23 @@ fireButton:
         What pressing the fire button does. "panel" shows a confirmation panel
         that can delete everything or open the clear browsing data dialog.
         "direct" opens the clear browsing data dialog.
+
+windowLock:
+  description: >-
+    Covers windows with a lock screen requiring OS authentication when the OS
+    session gets locked, starts the screensaver or goes to sleep. Only
+    supported on macOS and Windows.
+  owner: mraiber@mozilla.com
+  hasExposure: false
+  variables:
+    enabled:
+      type: boolean
+      setPref:
+        branch: default
+        pref: browser.privatebrowsing.lockOnScreenLock.featureGate
+      description: >-
+        Whether locking windows is available. If false, windows never get
+        locked and the setting in Privacy & Security is hidden.
 
 ipProtection:
   description: Prefs to control IP Protection feature
@@ -6384,6 +6496,18 @@ smartWindow:
       description: >-
         How Smart Window obtains a guest token: "fetch" requests it in the
         background, "tab" opens the guest verification page in a tab.
+    smartbarIntent:
+      type: string
+      fallbackPref: browser.smartwindow.smartbar.intent
+      enum:
+        - ""
+        - search
+        - chat
+      description: >-
+        "search" or "chat" pins the smart bar to that action instead of the
+        intent classifier. The urlbar Ask suggestion still appears when pinned
+        to search. While pinned, detected_intent telemetry reports the pinned
+        value rather than the classifier's for non-navigate requests.
 
 smartWindowAgentWatch:
   description: >-
@@ -6402,14 +6526,6 @@ smartWindowAgentWatch:
       description: >-
         Enables the Smart Window Agent Watch feature when true. Set to false
         to disable the rollout.
-    supportedRegions:
-      type: string
-      setPref:
-        branch: default
-        pref: browser.smartwindow.agent.supportedRegions
-      description: >-
-        Comma-separated list of region codes where the agent watch command is
-        available, for example "US,CA".
     monitorAnnouncement:
       type: boolean
       setPref:

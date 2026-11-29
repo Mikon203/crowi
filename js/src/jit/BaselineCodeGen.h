@@ -118,7 +118,9 @@ class BaselineCodeGen {
   void restoreInterpreterPCReg();
 
   // Subtracts |script->nslots() * sizeof(Value)| from reg.
-  void subtractScriptSlotsSize(Register reg, Register scratch);
+  // Jumps to `underflow` if the subtraction underflows.
+  void subtractScriptSlotsSize(Register reg, Register scratch,
+                               Label* underflow);
 
   // Loads the resume entries of the current BaselineScript* in dest
   void loadBaselineScriptResumeEntries(Register dest, Register scratch);
@@ -305,7 +307,6 @@ class BaselineCodeGen {
 
   void emitProfilerEnterFrame();
   void emitProfilerExitFrame();
-  void emitProfilerCallSiteInstrumentation();
 
   void emitOutOfLinePostBarrierSlot();
 };
@@ -469,8 +470,6 @@ class BaselineCompilerHandler {
     return JS::Prefs::experimental_self_hosted_cache() &&
            script()->selfHosted();
   }
-
-  bool needsProfilerCallSiteInstrumentation() const { return true; }
 };
 
 using BaselineCompilerCodeGen = BaselineCodeGen<BaselineCompilerHandler>;
@@ -630,8 +629,6 @@ class BaselineInterpreterHandler {
   bool addEnvAllocSite() { return false; }  // Not supported.
 
   bool realmIndependentJitcode() const { return true; }
-
-  bool needsProfilerCallSiteInstrumentation() const { return false; }
 };
 
 using BaselineInterpreterCodeGen = BaselineCodeGen<BaselineInterpreterHandler>;

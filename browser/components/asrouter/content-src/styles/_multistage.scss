@@ -267,6 +267,20 @@ html {
       }
     }
   }
+
+  .screen[pos='center-large'][fullscreen] {
+    .embedded-backup-restore-container {
+      margin: 0.5em 1em;
+    }
+
+    .info-tile {
+      background-color: light-dark(var(--color-violet-desaturated-10), var(--color-violet-desaturated-80));
+    }
+
+    .cta-paragraph-icon {
+      color: var(--icon-color-information);
+    }
+  }
 }
 
 .onboardingContainer {
@@ -333,10 +347,11 @@ html {
   --multi-select-notice-background-color: light-dark(color-mix(in srgb, var(--color-violet-10) 40%, transparent), color-mix(in srgb, var(--color-violet-80) 30%, transparent));
   --multi-select-notice-border-color: light-dark(color-mix(in srgb, var(--color-violet-70) 15%, transparent), color-mix(in srgb, var(--color-violet-30) 10%, transparent));
   --multi-select-notice-icon-color: light-dark(var(--color-violet-70), var(--color-violet-30));
+  --single-select-notice-icon-background-color: var(--background-color-information);
   --onboarding-dark-backdrop-color: #210340;
   --center-large-glow-color: light-dark(var(--color-white), var(--onboarding-dark-backdrop-color));
 
-  @media (forced-colors: active) {
+  @media (forced-colors) {
     --picker-background-color: ButtonFace;
     --picker-hover-background-color: SelectedItemText;
     --picker-border-color: ButtonText;
@@ -350,6 +365,7 @@ html {
     --multi-select-notice-background-color: ButtonFace;
     --multi-select-notice-border-color: ButtonText;
     --multi-select-notice-icon-color: ButtonText;
+    --single-select-notice-icon-background-color: ButtonFace;
   }
 
   font-family: system-ui;
@@ -534,6 +550,96 @@ html {
 
               color: var(--button-text-color);
               border: none;
+            }
+          }
+
+          .language-switcher-container {
+            width: 100%;
+            margin: 16px auto;
+
+            .primary {
+              margin-bottom: 5px;
+              width: 72%;
+            }
+          }
+
+          .rtamo-icon-wrapper {
+            display: flex;
+            margin: auto;
+            background: light-dark(var(--color-violet-desaturated-10), var(--color-violet-desaturated-80));
+            border-radius: var(--border-radius-xlarge);
+
+            .logo-separator {
+              background: url('chrome://global/skin/icons/close.svg') center center / 100% no-repeat;
+              height: 12px;
+              width: 12px;
+              margin-block: auto;
+              fill: currentColor;
+              -moz-context-properties: fill;
+            }
+          }
+
+          .rtamo-icon {
+            text-align: center;
+            margin-inline: 40px 10px;
+
+            .brand-logo {
+              height: 60px;
+              margin-block: 40px;
+            }
+
+            .rtamo-theme-icon {
+              max-height: unset;
+              height: 60px;
+              width: 60px;
+              margin-block: 40px;
+              object-fit: cover;
+              object-position: -54px;
+            }
+          }
+
+          .rtamo-logo {
+            margin-inline: 10px 40px;
+
+            .brand-logo {
+              height: 60px;
+              margin-block: 40px;
+            }
+          }
+
+          .loader {
+            width: 1em;
+            height: 1em;
+            border: 3px solid var(--button-text-color-primary);
+            border-bottom-color: transparent;
+            border-radius: var(--border-radius-circle);
+            box-sizing: border-box;
+            animation: rotation 1s linear infinite;
+            margin: auto;
+          }
+
+          @keyframes rotation {
+            0% {
+              transform: rotate(0deg);
+            }
+
+            100% {
+              transform: rotate(360deg);
+            }
+          }
+
+          .loaderContainer {
+            display: flex;
+            padding: 1.5px 37.5px;
+            margin: auto;
+          }
+
+          .install-button-wrapper {
+            button {
+              margin-block: var(--space-large) 0;
+              padding-block: var(--space-small);
+              width: 100%;
+              max-width: 450px;
             }
           }
         }
@@ -842,7 +948,7 @@ html {
     background-color: var(--multi-select-card-background-color);
     border: 1px solid var(--multi-select-card-border-color);
 
-    @media (forced-colors: active) {
+    @media (forced-colors) {
       background-color: ButtonFace;
       border-color: ButtonText;
     }
@@ -860,6 +966,27 @@ html {
     .main-content {
       border-radius: 0;
     }
+  }
+
+  .screen.AW_AI_KILLSWITCH .tiles-single-select-section .select-item {
+    max-width: var(--size-layout-medium);
+    padding: var(--space-large) var(--space-small);
+
+    .label-text {
+      font-size: var(--font-size-heading-medium);
+    }
+
+    .body-text {
+      margin-block: 0;
+    }
+
+    &:hover {
+      background-color: light-dark(var(--color-violet-desaturated-10), var(--color-violet-desaturated-70));
+    }
+  }
+
+  .screen.AW_AI_KILLSWITCH .single-select-notice-region {
+    max-width: var(--size-layout-xlarge);
   }
 
   .screen {
@@ -1414,6 +1541,7 @@ html {
 
           @container card-stack (width <= #{$card-stack-stacked-width}) {
             background: var(--card-stack-bkg-small);
+            border-end-start-radius: 0;
           }
         }
 
@@ -3041,6 +3169,56 @@ html {
     align-items: center;
     margin: 10px auto;
 
+    // Kept in the DOM while empty so that assistive technology announces the
+    // notice when it is revealed.
+    .single-select-notice-region {
+      width: 100%;
+
+      &:not(:empty) {
+        margin-block-start: var(--space-large);
+      }
+    }
+
+    .single-select-notice {
+      display: flex;
+      overflow: hidden;
+      border: 1px solid var(--card-border-color);
+      border-radius: var(--border-radius-medium);
+      background-color: var(--background-color-box);
+      text-align: start;
+
+      @media (prefers-reduced-motion: no-preference) {
+        animation: fadein 0.2s;
+      }
+    }
+
+    .single-select-notice-icon-wrapper {
+      flex: 0 0 auto;
+      padding: var(--space-medium);
+      border-inline-end: 1px solid var(--card-border-color);
+      background-color: var(--single-select-notice-icon-background-color);
+    }
+
+    .single-select-notice-icon {
+      display: block;
+      width: var(--size-item-small);
+      height: var(--size-item-small);
+      -moz-context-properties: fill;
+      fill: var(--multi-select-notice-icon-color);
+    }
+
+    .single-select-notice .link-paragraph {
+      flex: 1 1 auto;
+      margin: 0;
+      padding: var(--space-medium) var(--space-large);
+      font-size: var(--font-size-root);
+      color: var(--text-color);
+
+      .text-link {
+        color: var(--multi-select-notice-icon-color);
+      }
+    }
+
     &.carousel {
       --space-xxsmall: 2px;
       --space-xsmall: 4px;
@@ -3089,8 +3267,6 @@ html {
       --button-min-height-small: var(--button-min-height);
       --button-padding-block-small: var(--space-xxsmall);
       --button-padding-inline-small: var(--space-medium);
-
-      line-height: 1;
     }
 
     @media (forced-colors: none) and (prefers-contrast: no-preference) {
@@ -3099,7 +3275,7 @@ html {
       }
     }
 
-    @media (forced-colors: active) {
+    @media (forced-colors) {
       --button-background-color-primary: ButtonText;
       --button-text-color-primary: ButtonFace;
     }
@@ -3649,7 +3825,11 @@ html {
         @include checkbox-end-grid;
         @include multi-select-card-surface;
 
-        padding: var(--space-xxlarge);
+        // Using fixed padding here instead of --space-xxlarge, since
+        // the token is dependent on the font size of the root. Preonboarding
+        // and onboarding are rendered into different roots (preonboarding is
+        // a modal) and this was computing differently across the surfaces.
+        padding: 22px;
         font-size: 16px;
       }
     }
@@ -3898,10 +4078,10 @@ html {
 
   // The tiles container is inset from the content column, but the action
   // buttons are not, so a full-width primary button overhangs the tiles it
-  // sits under. Put the buttons on the same inset when the screen has tiles.
-  // Buttons that size to their label are centred either way, so this only
-  // moves one that was already stretching the full column.
-  .main-content-inner:has(#content-tiles-container) .action-buttons {
+  // sits under. Put the buttons on the same inset when a center-large screen
+  // has tiles. Buttons that size to their label are centred either way, so
+  // this only moves one that was already stretching the full column.
+  .screen[pos='center-large'] .main-content-inner:has(#content-tiles-container) .action-buttons {
     margin-inline: 48px;
 
     // The gutter that separates side-by-side buttons would push a lone
@@ -5107,11 +5287,11 @@ html {
       flex-shrink: 0;
       width: var(--icon-size-small);
       height: var(--icon-size-small);
-      background: url('chrome://global/skin/media/pause-fill.svg') no-repeat center / contain;
+      background: url('resource://content-accessible/media/pause-fill.svg') no-repeat center / contain;
     }
 
     &.paused::before {
-      background-image: url('chrome://global/skin/media/play-fill.svg');
+      background-image: url('resource://content-accessible/media/play-fill.svg');
     }
 
     &:hover {

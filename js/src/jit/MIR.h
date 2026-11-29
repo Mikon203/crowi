@@ -1417,7 +1417,7 @@ enum class StringCase {
   Upper,
 };
 
-MIR_OPCODE_CLASS_GENERATED
+#include "jit/MIROpClassesGenerated.h"
 
 // Truncation barrier. This is intended for protecting its input against
 // follow-up truncation optimizations.
@@ -4454,7 +4454,7 @@ class MMinMax : public MBinaryInstruction, public ArithPolicy::Data {
   bool isMax() const { return isMax_; }
 
   bool congruentTo(const MDefinition* ins) const override {
-    if (!congruentIfOperandsEqual(ins)) {
+    if (!binaryCongruentTo(ins)) {
       return false;
     }
     const MMinMax* other = ins->toMinMax();
@@ -5438,7 +5438,63 @@ class MBigIntMod : public MBigIntBinaryArithInstruction {
       CompactBufferWriter& writer) const override;
   bool canRecoverOnBailout() const override { return !canBeDivideByZero(); }
 
+  MDefinition* foldsTo(TempAllocator& alloc) override;
+
   ALLOW_CLONE(MBigIntMod)
+};
+
+// `(lhs * rhs) % modulus`, without allocating the product.
+class MBigIntMulMod : public MTernaryInstruction, public NoTypePolicy::Data {
+  bool canBeDivideByZero_;
+
+  MBigIntMulMod(MDefinition* lhs, MDefinition* rhs, MDefinition* modulus)
+      : MTernaryInstruction(classOpcode, lhs, rhs, modulus) {
+    setResultType(MIRType::BigInt);
+    setMovable();
+    canBeDivideByZero_ =
+        !modulus->isConstant() || modulus->toConstant()->toBigInt()->isZero();
+
+    // Throws when the modulus is zero.
+    if (canBeDivideByZero_) {
+      setGuard();
+      setNotMovable();
+    }
+  }
+
+ public:
+  INSTRUCTION_HEADER(BigIntMulMod)
+  TRIVIAL_NEW_WRAPPERS
+  NAMED_OPERANDS((0, lhs), (1, rhs), (2, modulus))
+
+  bool canBeDivideByZero() const { return canBeDivideByZero_; }
+
+  HashNumber valueHash() const override;
+  bool congruentTo(const MDefinition* ins) const override {
+    if (congruentIfOperandsEqual(ins)) {
+      return true;
+    }
+    if (!ins->isBigIntMulMod() || isEffectful() || ins->isEffectful()) {
+      return false;
+    }
+    const MBigIntMulMod* other = ins->toBigIntMulMod();
+    return lhs() == other->rhs() && rhs() == other->lhs() &&
+           modulus() == other->modulus();
+  }
+
+  AliasSet getAliasSet() const override {
+    if (canBeDivideByZero()) {
+      return AliasSet::Store(AliasSet::ExceptionState);
+    }
+    return AliasSet::None();
+  }
+
+  bool possiblyCalls() const override { return true; }
+
+  [[nodiscard]] bool writeRecoverData(
+      CompactBufferWriter& writer) const override;
+  bool canRecoverOnBailout() const override { return !canBeDivideByZero(); }
+
+  ALLOW_CLONE(MBigIntMulMod)
 };
 
 class MBigIntPow : public MBigIntBinaryArithInstruction {
@@ -6354,6 +6410,8 @@ class MLexicalCheck : public MUnaryInstruction, public BoxPolicy<0>::Data {
   TRIVIAL_NEW_WRAPPERS
 
   AliasSet getAliasSet() const override { return AliasSet::None(); }
+
+  MDefinition* foldsTo(TempAllocator& alloc) override;
 
   bool congruentTo(const MDefinition* ins) const override {
     return congruentIfOperandsEqual(ins);
@@ -7585,6 +7643,9 @@ class MLoadFixedSlotAndUnbox : public MUnaryInstruction,
   size_t slot() const { return slot_; }
   MUnbox::Mode mode() const { return mode_; }
   bool fallible() const { return mode_ != MUnbox::Infallible; }
+
+  HashNumber valueHash() const override;
+
   bool congruentTo(const MDefinition* ins) const override {
     if (!ins->isLoadFixedSlotAndUnbox() ||
         slot() != ins->toLoadFixedSlotAndUnbox()->slot() ||
@@ -7638,6 +7699,8 @@ class MLoadDynamicSlotAndUnbox : public MUnaryInstruction,
   size_t slot() const { return slot_; }
   MUnbox::Mode mode() const { return mode_; }
   bool fallible() const { return mode_ != MUnbox::Infallible; }
+
+  HashNumber valueHash() const override;
 
   bool congruentTo(const MDefinition* ins) const override {
     if (!ins->isLoadDynamicSlotAndUnbox() ||

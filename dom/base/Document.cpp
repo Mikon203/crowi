@@ -179,6 +179,7 @@
 #include "mozilla/dom/Event.h"
 #include "mozilla/dom/EventListenerBinding.h"
 #include "mozilla/dom/FailedCertSecurityInfoBinding.h"
+#include "mozilla/dom/FluentWarningMessage.h"
 #include "mozilla/dom/FontFaceSet.h"
 #include "mozilla/dom/FragmentDirective.h"
 #include "mozilla/dom/FromParser.h"
@@ -361,7 +362,6 @@
 #include "nsIAuthPrompt.h"
 #include "nsIAuthPrompt2.h"
 #include "nsIBFCacheEntry.h"
-#include "nsIBaseWindow.h"
 #include "nsIBrowserChild.h"
 #include "nsIBrowserUsage.h"
 #include "nsICSSLoaderObserver.h"
@@ -1052,6 +1052,9 @@ Document* ExternalResourceMap::RequestResource(
     // chances are it failed for good reasons (security check, etc).
     // This must be done outside the WithEntryHandle functor, as it accesses
     // mPendingLoads.
+    // PendingLoad::StartLoad does the same if it had to defer AsyncOpen and
+    // that failed. It is called inside a script runnner (outside of
+    // WithEntryHandle functor) so it's safe.
     AddExternalResource(clone, nullptr, nullptr, aDisplayDocument);
   }
 
@@ -1090,7 +1093,7 @@ void ExternalResourceMap::Traverse(
   // mPendingLoads will get cleared out as the requests complete, so
   // no need to worry about those here.
   for (const auto& entry : mMap) {
-    ExternalResourceMap::ExternalResource* resource = entry.GetWeak();
+    ExternalResourceMap::ExternalResource* resource = entry.GetRawPtr();
 
     NS_CYCLE_COLLECTION_NOTE_EDGE_NAME(*aCallback,
                                        "mExternalResourceMap.mMap entry"
@@ -1349,7 +1352,27 @@ nsresult ExternalResourceMap::PendingLoad::StartLoad(
 
   mURI = aURI;
 
-  return channel->AsyncOpen(this);
+  if (nsContentUtils::IsSafeToRunScript()) {
+    return channel->AsyncOpen(this);
+  }
+
+  nsContentUtils::AddScriptRunner(NS_NewRunnableFunction(
+      "ExternalResourceMap::PendingLoad::StartLoad",
+      [self = RefPtr{this}, channel]() MOZ_CAN_RUN_SCRIPT_BOUNDARY_LAMBDA {
+        ExternalResourceMap& map =
+            self->mDisplayDocument->ExternalResourceMap();
+        if (map.HaveShutDown() || NS_SUCCEEDED(channel->AsyncOpen(self))) {
+          return;
+        }
+        // Same handling as for a synchronous AsyncOpen failure in
+        // ExternalResourceMap::RequestResource: make sure we don't thrash
+        // things by trying this load again, since chances are it failed for
+        // good reasons (security check, etc).
+        const nsCOMPtr<nsIURI> uri = self->mURI;
+        const RefPtr<Document> displayDocument = self->mDisplayDocument;
+        map.AddExternalResource(uri, nullptr, nullptr, displayDocument);
+      }));
+  return NS_OK;
 }
 
 NS_IMPL_ISUPPORTS(ExternalResourceMap::LoadgroupCallbacks,
@@ -1631,7 +1654,7 @@ Document::Document(const char* aContentType,
           InteractiveWidgetUtils::DefaultInteractiveWidgetMode()),
       mHeaderData(nullptr),
       mLanguageFromCharset(nullptr),
-      mServoRestyleRootDirtyBits(0),
+      mServoRestyleRootDirtyBits(NodeStyleFlags(0)),
       mThrowOnDynamicMarkupInsertionCounter(0),
       mIgnoreOpensDuringUnloadCounter(0),
       mSavedResolution(1.0f),
@@ -2438,6 +2461,11 @@ void Document::AccumulatePageLoadTelemetry() {
       mPageloadEventData.set_trrDomain(dnsKey);
     }
 
+    nsIHttpChannelInternal::ProxyType proxyType;
+    if (NS_SUCCEEDED(httpChannel->GetProxyType(&proxyType))) {
+      mPageloadEventData.set_proxyType(proxyType);
+    }
+
     uint32_t major;
     uint32_t minor;
     if (NS_SUCCEEDED(httpChannel->GetResponseVersion(&major, &minor))) {
@@ -2764,6 +2792,9 @@ NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN_INTERNAL(Document)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mFontFaceSet)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mPreviouslyFocusedContent)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mReadyForIdle)
+  NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mParsedPromise)
+  NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mContentLoadedPromise)
+  NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mLoadedPromise)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mDocumentL10n)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mFragmentDirective)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mHighlightRegistry)
@@ -2858,10 +2889,12 @@ NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN_INTERNAL(Document)
   }
 
   // XXX: This should be not needed once bug 1569185 lands.
-  for (const auto& entry : tmp->mL10nProtoElements) {
-    NS_CYCLE_COLLECTION_NOTE_EDGE_NAME(cb, "mL10nProtoElements key");
+  for (const auto& entry : tmp->mUntranslatedL10nProtoElements) {
+    NS_CYCLE_COLLECTION_NOTE_EDGE_NAME(cb,
+                                       "mUntranslatedL10nProtoElements key");
     cb.NoteXPCOMChild(entry.GetKey());
-    CycleCollectionNoteChild(cb, entry.GetWeak(), "mL10nProtoElements value");
+    CycleCollectionNoteChild(cb, entry.GetRawPtr(),
+                             "mUntranslatedL10nProtoElements value");
   }
 
   for (size_t i = 0; i < tmp->mPendingFrameStaticClones.Length(); ++i) {
@@ -2930,6 +2963,9 @@ NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN(Document)
   NS_IMPL_CYCLE_COLLECTION_UNLINK(mFontFaceSet)
   NS_IMPL_CYCLE_COLLECTION_UNLINK(mPreviouslyFocusedContent)
   NS_IMPL_CYCLE_COLLECTION_UNLINK(mReadyForIdle)
+  NS_IMPL_CYCLE_COLLECTION_UNLINK(mParsedPromise)
+  NS_IMPL_CYCLE_COLLECTION_UNLINK(mContentLoadedPromise)
+  NS_IMPL_CYCLE_COLLECTION_UNLINK(mLoadedPromise)
   NS_IMPL_CYCLE_COLLECTION_UNLINK(mDocumentL10n)
   NS_IMPL_CYCLE_COLLECTION_UNLINK(mFragmentDirective)
   NS_IMPL_CYCLE_COLLECTION_UNLINK(mHighlightRegistry)
@@ -3050,7 +3086,7 @@ NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN(Document)
 
   tmp->UnregisterFromMemoryReportingForDataDocument();
 
-  NS_IMPL_CYCLE_COLLECTION_UNLINK(mL10nProtoElements)
+  NS_IMPL_CYCLE_COLLECTION_UNLINK(mUntranslatedL10nProtoElements)
   NS_IMPL_CYCLE_COLLECTION_UNLINK_WEAK_PTR
   NS_IMPL_CYCLE_COLLECTION_UNLINK_WEAK_REFERENCE
 NS_IMPL_CYCLE_COLLECTION_UNLINK_END
@@ -3800,22 +3836,18 @@ nsresult Document::StartDocumentLoad(const char* aCommand, nsIChannel* aChannel,
     mChannel->GetSecurityInfo(getter_AddRefs(mSecurityInfo));
   }
 
-  // If this document is being loaded by a docshell, copy its sandbox flags
-  // to the document, and store the fullscreen enabled flag. These are
-  // immutable after being set here.
+  // Get our sandbox flags from the LoadInfo for this document.
+  // These are immutable after being set here.
   nsCOMPtr<nsIDocShell> docShell = do_QueryInterface(aContainer);
-
-  // If this is an error page, don't inherit sandbox flags
   nsCOMPtr<nsILoadInfo> loadInfo = aChannel->LoadInfo();
+  mSandboxFlags = loadInfo->GetSandboxFlags();
+  if (docShell) {
+    WarnIfSandboxIneffective(docShell, mSandboxFlags, aChannel);
+  }
 
   if (!IsTopLevelContentDocument()) {
     SetAncestorOriginsList(
         ProduceAncestorOriginsList(loadInfo->AncestorPrincipals()));
-  }
-
-  if (docShell && !loadInfo->GetLoadErrorPage()) {
-    mSandboxFlags = loadInfo->GetSandboxFlags();
-    WarnIfSandboxIneffective(docShell, mSandboxFlags, GetChannel());
   }
 
   mClassificationFlags = AntiTrackingUtils::GetClassificationFlags(aChannel);
@@ -5022,7 +5054,7 @@ void Document::OnParsingCompleted() {
   }
 }
 
-void Document::InitialTranslationCompleted(bool aL10nCached) {
+void Document::InitialTranslationCompleted() {
   if (mDocumentL10n && mDocumentL10n->mBlockingLayout) {
     // This means we blocked the load event in LocalizationLinkAdded.  It's
     // important that the load blocker removal here be async, because our caller
@@ -5032,12 +5064,7 @@ void Document::InitialTranslationCompleted(bool aL10nCached) {
     UnblockOnload(/* aFireSync = */ false);
   }
 
-  mL10nProtoElements.Clear();
-
-  nsXULPrototypeDocument* proto = GetPrototype();
-  if (proto) {
-    proto->SetIsL10nCached(aL10nCached);
-  }
+  mUntranslatedL10nProtoElements.Clear();
 }
 
 bool Document::AllowsL10n() const {
@@ -6597,7 +6624,9 @@ HTMLEditor* Document::GetHTMLEditor() const {
 }
 
 nsresult Document::EditingStateChanged() {
-  if (mRemovedFromDocShell) {
+  // Don't allow editing on non-HTML/XHTML documents.  Return NS_OK so that the
+  // setter of designMode on non-HTML documents does not fail.
+  if (mRemovedFromDocShell || !IsHTMLOrXHTML()) {
     return NS_OK;
   }
 
@@ -6695,13 +6724,6 @@ nsresult Document::EditingStateChanged() {
   bool makeWindowEditable = mEditingState == EditingState::eOff;
   bool spellRecheckAll = false;
   bool putOffToRemoveScriptBlockerUntilModifyingEditingState = false;
-
-  if (makeWindowEditable && NS_WARN_IF(!IsHTMLOrXHTML())) {
-    // Don't allow editing on non-HTML/XHTML documents.
-    // Return NS_OK so that the setter of designMode on non-HTML documents
-    // does not fail.
-    return NS_OK;
-  }
 
   RefPtr<HTMLEditor> htmlEditor;
   {
@@ -7132,6 +7154,18 @@ void Document::GetReferrer(nsACString& aReferrer) const {
   }
 
   URLDecorationStripper::StripTrackingIdentifiers(referrer, aReferrer);
+}
+
+bool Document::IsCookieAverse() const {
+  // If we are a document that "has no browsing context."
+  if (!GetInnerWindow()) {
+    return true;
+  }
+
+  // If we are a document "whose URL's scheme is not a network scheme."
+  // NB: Unlike the spec, file: URIs are allowed to store cookies unless
+  // network.cookie.blockFileScheme is set.
+  return !net::CookieCommons::IsSchemeSupported(NodePrincipal());
 }
 
 void Document::GetCookie(nsAString& aCookie, ErrorResult& aRv) {
@@ -8965,11 +8999,24 @@ void Document::DispatchContentLoadedEvents(bool aFinishSync) {
                         nullptr);
   }
 
+  // Resolved after the event so that its reactions run after every
+  // DOMContentLoaded listener, whatever event target they are on. The promise
+  // is fetched first because a listener can call document.open(), which
+  // replaces it with one for the next load.
+  RefPtr<Promise> contentLoaded;
+  if (StaticPrefs::dom_document_load_promises_enabled()) {
+    contentLoaded = GetContentLoaded(IgnoreErrors());
+  }
+
   // Fire a DOM event notifying listeners that this document has been
   // loaded (excluding images and other loads initiated by this
   // document).
   nsContentUtils::DispatchTrustedEvent(this, this, u"DOMContentLoaded"_ns,
                                        CanBubble::eYes, Cancelable::eNo);
+
+  if (contentLoaded) {
+    contentLoaded->MaybeResolveWithUndefined();
+  }
 
   if (auto* const window = GetInnerWindow()) {
     const RefPtr<ServiceWorkerContainer> serviceWorker =
@@ -9714,11 +9761,7 @@ void Document::ScheduleForPresAttrEvaluation(Element* aElement) {
   DebugOnly<bool> inserted = mLazyPresElements.EnsureInserted(aElement);
   MOZ_ASSERT(inserted);
   if (aElement->HasServoData()) {
-    // TODO(emilio): RESTYLE_SELF is too strong, there should be no need to
-    // re-selector-match, but right now this is needed to pick up the new mapped
-    // attributes. We need something like RESTYLE_STYLE_ATTRIBUTE but for mapped
-    // attributes.
-    nsLayoutUtils::PostRestyleEvent(aElement, RestyleHint::RESTYLE_SELF,
+    nsLayoutUtils::PostRestyleEvent(aElement, RestyleHint::RESTYLE_PRES_HINTS,
                                     nsChangeHint(0));
   } else if (auto* presContext = GetPresContext()) {
     presContext->RestyleManager()->IncrementUndisplayedRestyleGeneration();
@@ -10396,14 +10439,11 @@ void Document::DoNotifyPossibleTitleChange() {
   nsAutoString title;
   GetTitle(title);
 
-  if (RefPtr<PresShell> presShell = GetPresShell()) {
-    nsCOMPtr<nsISupports> container =
-        presShell->GetPresContext()->GetContainerWeak();
-    if (container) {
-      if (nsCOMPtr<nsIBaseWindow> docShellWin = do_QueryInterface(container)) {
-        docShellWin->SetTitle(title);
-      }
-    }
+  if (RefPtr<nsDocShell> docShell = nsDocShell::Cast(GetDocShell())) {
+    docShell->SetTitle(title);
+  }
+  if (nsCOMPtr<nsIAppWindow> appWin = GetAppWindowIfToplevelChrome()) {
+    appWin->SetTitle(title);
   }
 
   if (WindowGlobalChild* child = GetWindowGlobalChild()) {
@@ -10433,6 +10473,10 @@ already_AddRefed<MediaQueryList> Document::MatchMedia(
 void Document::SetMayStartLayout(bool aMayStartLayout) {
   mMayStartLayout = aMayStartLayout;
   if (MayStartLayout()) {
+    if (NodePrincipal()->IsSystemPrincipal() && !mChromeObserver) {
+      mChromeObserver = new ChromeObserver(this);
+      mChromeObserver->Init();
+    }
     // Before starting layout, check whether we're a toplevel chrome
     // window.  If we are, setup some state so that we don't have to restyle
     // the whole tree after StartLayout.
@@ -10827,6 +10871,11 @@ Document* Document::Open(const Optional<nsAString>& /* unused */,
   // navigation.
   if (shell && IsCurrentActiveDocument()) {
     if (shell->GetIsAttemptingToNavigate()) {
+      // Stopping can abort our own load and set readyState to "complete",
+      // which must not settle the promises of the load being replaced.
+      mParsedPromise = nullptr;
+      mContentLoadedPromise = nullptr;
+      mLoadedPromise = nullptr;
       shell->Stop(nsIWebNavigation::STOP_NETWORK);
 
       // The Stop call may have cancelled the onload blocker request or
@@ -11140,7 +11189,7 @@ void Document::WriteCommon(const nsAString& aText, bool aNewlineTerminate,
       // Instead of implying a call to document.open(), ignore the call.
       nsContentUtils::ReportToConsole(
           nsIScriptError::warningFlag, "DOM Events"_ns, this,
-          PropertiesFile::DOM_PROPERTIES, "DocumentWriteIgnored");
+          FluentResourceFile::DOM, "dom-document-write-ignored"_ns);
       return;
     }
     // The spec doesn't tell us to ignore opens from here, but we need to
@@ -11157,7 +11206,7 @@ void Document::WriteCommon(const nsAString& aText, bool aNewlineTerminate,
       // Instead of implying a call to document.open(), ignore the call.
       nsContentUtils::ReportToConsole(
           nsIScriptError::warningFlag, "DOM Events"_ns, this,
-          PropertiesFile::DOM_PROPERTIES, "DocumentWriteIgnored");
+          FluentResourceFile::DOM, "dom-document-write-ignored"_ns);
       return;
     }
 
@@ -13209,11 +13258,11 @@ void Document::OnPageHide(bool aPersisted, EventTarget* aDispatchStartTarget,
     nsCOMPtr<nsIObserverService> os = mozilla::services::GetObserverService();
     if (os) {
       nsIPrincipal* principal = NodePrincipal();
-      os->NotifyObservers(ToSupports(this),
-                          principal->IsSystemPrincipal()
-                              ? "chrome-page-hidden"
-                              : "content-page-hidden",
-                          nullptr);
+      os->NotifyWhenScriptSafe(ToSupports(this),
+                               principal->IsSystemPrincipal()
+                                   ? "chrome-page-hidden"
+                                   : "content-page-hidden",
+                               nullptr);
     }
 
     // Now send out a PageHide event.
@@ -13264,20 +13313,6 @@ void Document::OnPageHide(bool aPersisted, EventTarget* aDispatchStartTarget,
     // reference to the root (in Document::mFullscreenRoot) since we can't
     // just traverse the doctree to get the root.
     Document::ExitFullscreenInDocTree(this);
-
-    // Since the document is removed from the doctree before OnPageHide() is
-    // called, ExitFullscreen() can't traverse from the root down to *this*
-    // document, so we must manually call CleanupFullscreenState() below too.
-    // Note that CleanupFullscreenState() clears Document::mFullscreenRoot,
-    // so we *must* call it after ExitFullscreen(), not before.
-    // OnPageHide() is called in every hidden (i.e. descendant) document,
-    // so calling CleanupFullscreenState() here will ensure all hidden
-    // documents have their fullscreen state reset.
-    CleanupFullscreenState();
-
-    // The fullscreenchange event is to be queued in the refresh driver,
-    // however a hidden page wouldn't trigger that again, so it makes no
-    // sense to dispatch such event here.
   }
 
   if (auto* element = HTMLVideoElement::FromNodeOrNull(
@@ -13510,6 +13545,31 @@ void Document::SetReadyStateInternal(ReadyState aReadyState,
   if (wasLoading && StaticPrefs::dom_element_blocking_enabled()) {
     MaybeScheduleRendering();
   }
+  switch (aReadyState) {
+    case READYSTATE_LOADING:
+      mParsedPromise = nullptr;
+      mContentLoadedPromise = nullptr;
+      mLoadedPromise = nullptr;
+      break;
+    case READYSTATE_INTERACTIVE:
+      if (mParsedPromise) {
+        mParsedPromise->MaybeResolveWithUndefined();
+      }
+      break;
+    case READYSTATE_COMPLETE:
+      if (mParsedPromise) {
+        mParsedPromise->MaybeResolveWithUndefined();
+      }
+      if (mContentLoadedPromise) {
+        mContentLoadedPromise->MaybeResolveWithUndefined();
+      }
+      if (mLoadedPromise) {
+        mLoadedPromise->MaybeResolveWithUndefined();
+      }
+      break;
+    default:
+      break;
+  }
   if (aUpdateTimingInformation && mTiming) {
     switch (aReadyState) {
       case READYSTATE_LOADING:
@@ -13533,10 +13593,6 @@ void Document::SetReadyStateInternal(ReadyState aReadyState,
     if (!mXULPersist && XRE_IsParentProcess()) {
       mXULPersist = new XULPersist(this);
       mXULPersist->Init();
-    }
-    if (!mChromeObserver) {
-      mChromeObserver = new ChromeObserver(this);
-      mChromeObserver->Init();
     }
   }
 
@@ -13770,6 +13826,19 @@ void Document::MaybePreLoadImage(nsIURI* aUri,
 void Document::MaybePreconnect(nsIURI* aOrigURI, mozilla::CORSMode aCORSMode) {
   if (!StaticPrefs::network_preconnect()) {
     return;
+  }
+
+  // https://w3c.github.io/connection-allowlists/#html-preconnect
+  if (RefPtr<ConnectionAllowlists> allowlists =
+          PolicyContainer::GetConnectionAllowlists(mPolicyContainer)) {
+    nsAutoCString origin;
+    nsCOMPtr<nsIURI> originURI;
+    if (NS_FAILED(nsContentUtils::GetWebExposedOriginSerialization(aOrigURI,
+                                                                   origin)) ||
+        NS_FAILED(NS_NewURI(getter_AddRefs(originURI), origin)) ||
+        allowlists->ShouldBlockConnection(originURI, InnerWindowID())) {
+      return;
+    }
   }
 
   NS_MutateURI mutator(aOrigURI);
@@ -15025,6 +15094,15 @@ void Document::WarnOnceAbout(
   const_cast<Document*>(this)->SetUseCounter(OperationToUseCounter(aOperation));
   uint32_t flags =
       asError ? nsIScriptError::errorFlag : nsIScriptError::warningFlag;
+  nsAutoCString l10nId;
+  AutoTArray<intl::FluentArg, 2> l10nArgs;
+  if (nsContentUtils::GetDeprecationFluentMessage(aOperation, aParams, l10nId,
+                                                  l10nArgs)) {
+    nsContentUtils::ReportToConsole(flags, "DOM Core"_ns, this,
+                                    FluentResourceFile::DOM_DEPRECATIONS,
+                                    l10nId, l10nArgs, aLocation);
+    return;
+  }
   nsContentUtils::ReportToConsole(
       flags, "DOM Core"_ns, this, PropertiesFile::DOM_PROPERTIES,
       kDeprecationWarnings[static_cast<size_t>(aOperation)], aParams,
@@ -15050,9 +15128,23 @@ void Document::WarnOnceAndReportAbout(
     return;
   }
 
-  nsContentUtils::ReportDeprecation(global, this, uri, aOperation, aLocation,
+  nsContentUtils::ReportDeprecation(global, uri, aOperation, aLocation,
                                     aParams);
 }
+
+// Document warnings that have been migrated to Fluent, in
+// FluentResourceFile::DOM.
+static constexpr FluentWarningMessage<Document::DocumentWarnings>
+    kDocumentWarningFluentMessages[] = {
+        {Document::eSVGRefLoop,
+         "dom-svg-reference-loop",
+         nullptr,
+         {"tagName", "id"}},
+        {Document::eSVGRefChainLengthExceeded,
+         "dom-svg-reference-chain-length-exceeded",
+         nullptr,
+         {"tagName", "id"}},
+};
 
 bool Document::HasWarnedAbout(DocumentWarnings aWarning) const {
   return mDocWarningWarnedAbout[aWarning];
@@ -15073,6 +15165,14 @@ void Document::WarnOnceAbout(
   const auto& category = aWarning == eSafePromiseResolveReordering
                              ? "SafePromiseResolve"_ns
                              : "DOM Core"_ns;
+  nsAutoCString l10nId;
+  AutoTArray<intl::FluentArg, 2> l10nArgs;
+  if (GetFluentWarningMessage(kDocumentWarningFluentMessages, aWarning, aParams,
+                              l10nId, l10nArgs)) {
+    nsContentUtils::ReportToConsole(flags, category, this,
+                                    FluentResourceFile::DOM, l10nId, l10nArgs);
+    return;
+  }
   nsContentUtils::ReportToConsole(flags, category, this,
                                   PropertiesFile::DOM_PROPERTIES,
                                   kDocumentWarnings[aWarning], aParams);
@@ -15713,6 +15813,31 @@ void Document::MaybeResolveReadyForIdle() {
   }
 }
 
+Promise* Document::GetReadinessPromise(RefPtr<Promise>& aPromise,
+                                       bool aResolved, ErrorResult& aRv) {
+  if (!aPromise) {
+    nsIGlobalObject* global = GetScopeObject();
+    aPromise = aResolved ? Promise::CreateResolvedWithUndefined(global, aRv)
+                         : Promise::Create(global, aRv);
+  }
+  return aPromise;
+}
+
+Promise* Document::GetParsed(ErrorResult& aRv) {
+  return GetReadinessPromise(mParsedPromise,
+                             mReadyState >= READYSTATE_INTERACTIVE, aRv);
+}
+
+Promise* Document::GetContentLoaded(ErrorResult& aRv) {
+  return GetReadinessPromise(mContentLoadedPromise,
+                             mReadyState == READYSTATE_COMPLETE, aRv);
+}
+
+Promise* Document::GetLoaded(ErrorResult& aRv) {
+  return GetReadinessPromise(mLoadedPromise, mReadyState == READYSTATE_COMPLETE,
+                             aRv);
+}
+
 mozilla::dom::PermissionsPolicy* Document::PermissionsPolicy() const {
   if (!mPermissionsPolicy) {
     mPermissionsPolicy =
@@ -16060,56 +16185,6 @@ size_t Document::CountFullscreenElements() const {
   return count;
 }
 
-// https://github.com/whatwg/html/issues/9143
-// We need to consider the precedence between active modal dialog, topmost auto
-// popover and fullscreen element once it's specified.
-// TODO: https://bugzilla.mozilla.org/show_bug.cgi?id=1859702 This can be
-// removed after CloseWatcher has shipped.
-void Document::HandleEscKey() {
-  for (const nsWeakPtr& weakPtr : Reversed(mTopLayer)) {
-    nsCOMPtr<Element> element(do_QueryReferent(weakPtr));
-    if (RefPtr popoverHTMLEl = nsGenericHTMLElement::FromNodeOrNull(element)) {
-      if (element->IsPopoverOpenedInMode(PopoverAttributeState::Hint)) {
-        popoverHTMLEl->HidePopover(IgnoreErrors());
-        return;
-      }
-      if (element->IsPopoverOpenedInMode(PopoverAttributeState::Auto)) {
-        popoverHTMLEl->HidePopover(IgnoreErrors());
-        return;
-      }
-    }
-    if (RefPtr dialogElement = HTMLDialogElement::FromNodeOrNull(element)) {
-      if (StaticPrefs::dom_dialog_light_dismiss_enabled()) {
-        if (dialogElement->GetClosedBy() != HTMLDialogElement::ClosedBy::None) {
-          const mozilla::dom::Optional<nsAString> returnValue;
-          dialogElement->RequestClose(returnValue);
-        }
-      } else {
-        dialogElement->QueueCancelDialog();
-      }
-      // If the dialog element's `closedby` attribute is "none", then this
-      // means the dialog is effectively blocking the Esc key from
-      // functioning. Returning without closing is the correct behaviour - as
-      // this is the topmost element "handling" the esc key press.
-      return;
-    }
-  }
-  // Not all dialogs exist in the top layer, so despite already iterating
-  // through all top layer elements we also need to check open dialogs that are
-  // _not_ open via the top-layer (showModal).
-  // The top-most dialog in mOpenDialogs may need to be closed.
-  if (RefPtr<HTMLDialogElement> dialog =
-          mOpenDialogs.SafeLastElement(nullptr)) {
-    if (dialog->GetClosedBy() != HTMLDialogElement::ClosedBy::None) {
-      MOZ_ASSERT(StaticPrefs::dom_dialog_light_dismiss_enabled(),
-                 "Light Dismiss must have been enabled for GetClosedBy() "
-                 "returns != ClosedBy::None");
-      const mozilla::dom::Optional<nsAString> returnValue;
-      dialog->RequestClose(returnValue);
-    }
-  }
-}
-
 MOZ_CAN_RUN_SCRIPT void Document::ProcessCloseRequest() {
   if (RefPtr win = GetInnerWindow()) {
     if (win->IsFullyActive()) {
@@ -16257,12 +16332,19 @@ bool Document::IsFullscreenLeaf() {
   return GetFullscreenLeaf(*root);
 }
 
-static CallState ResetFullscreen(Document& aDocument) {
+enum class DispatchFullscreenChangeEvent : bool { No, Yes };
+
+static CallState ResetFullscreen(Document& aDocument,
+                                 DispatchFullscreenChangeEvent aDispatchEvent) {
   if (Element* fsElement = aDocument.GetUnretargetedFullscreenElement()) {
     aDocument.CleanupFullscreenState();
     NS_ASSERTION(!aDocument.Fullscreen(), "Should reset fullscreen");
-    DispatchFullscreenChange(aDocument, fsElement);
-    aDocument.EnumerateSubDocuments(ResetFullscreen);
+    if (aDispatchEvent == DispatchFullscreenChangeEvent::Yes) {
+      DispatchFullscreenChange(aDocument, fsElement);
+    }
+    aDocument.EnumerateSubDocuments([aDispatchEvent](Document& aSubDoc) {
+      return ResetFullscreen(aSubDoc, aDispatchEvent);
+    });
   }
   return CallState::Continue;
 }
@@ -16328,9 +16410,7 @@ void Document::ExitFullscreenInDocTree(Document* aMaybeNotARootDoc) {
     //
     // We still reset this document, otherwise it could keep a stale element
     // in its top layer with the fullscreen flag set.
-    if (aMaybeNotARootDoc->GetUnretargetedFullscreenElement()) {
-      aMaybeNotARootDoc->CleanupFullscreenState();
-    }
+    ResetFullscreen(*aMaybeNotARootDoc, DispatchFullscreenChangeEvent::No);
     return;
   }
 
@@ -16341,7 +16421,19 @@ void Document::ExitFullscreenInDocTree(Document* aMaybeNotARootDoc) {
   Document* fullscreenLeaf = GetFullscreenLeaf(root);
 
   // Walk the tree of fullscreen documents, and reset their fullscreen state.
-  ResetFullscreen(*root);
+  ResetFullscreen(*root, DispatchFullscreenChangeEvent::Yes);
+  // *aMaybeNotARootDoc* may have already been removed from the doctree, e.g.
+  // when ExitFullscreenInDocTree() is called from OnPageHide(). In that case
+  // we can't traverse from the root down to *aMaybeNotARootDoc*, so we must
+  // manually call ResetFullscreen() on it to ensure all hidden documents have
+  // their fullscreen state reset. If *aMaybeNotARootDoc* is reachable from
+  // the root, its fullscreen state has already been reset above and this call
+  // does nothing.
+  //
+  // The fullscreenchange event is to be queued in the refresh driver,
+  // however a hidden page wouldn't trigger that again, so it makes no
+  // sense to dispatch such event here.
+  ResetFullscreen(*aMaybeNotARootDoc, DispatchFullscreenChangeEvent::No);
 
   NS_ASSERTION(!root->Fullscreen(),
                "Fullscreen root should no longer be a fullscreen doc...");
@@ -16468,7 +16560,9 @@ void Document::RestorePreviousFullscreenState(UniquePtr<FullscreenExit> aExit) {
     if (!exitDoc->Fullscreen()) {
       // The document may have other fullscreen subdocuments which are not part
       // of the current fullscreen document chain, reset them as well.
-      exitDoc->EnumerateSubDocuments(ResetFullscreen);
+      exitDoc->EnumerateSubDocuments([](Document& aSubDoc) {
+        return ResetFullscreen(aSubDoc, DispatchFullscreenChangeEvent::Yes);
+      });
     }
   }
   aExit->MayResolvePromise();

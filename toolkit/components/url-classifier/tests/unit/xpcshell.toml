@@ -40,6 +40,10 @@ tags = "remote-settings"
 
 ["test_hashcompleter_v4.js"]
 
+["test_hashcompleter_v5_ohttp.js"]
+prefs = ["security.storage.encryption.sqlite.enabled=false"]
+tags = "remote-settings"
+
 ["test_listmanager.js"]
 run-sequentially = ["true"] # fails 85% of the time in parallel
 
@@ -57,6 +61,10 @@ run-sequentially = ["true"] # shares the list manager singleton
 ["test_prefixset.js"]
 
 ["test_provider_url.js"]
+
+["test_realtime_key_service.js"]
+prefs = ["security.storage.encryption.sqlite.enabled=false"]
+tags = "remote-settings"
 
 ["test_rsListService.js"]
 prefs = ["security.storage.encryption.sqlite.enabled=false"]

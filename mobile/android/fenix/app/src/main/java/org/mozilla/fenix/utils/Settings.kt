@@ -9,6 +9,7 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Context.MODE_PRIVATE
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.os.Environment
 import android.view.accessibility.AccessibilityManager
@@ -20,6 +21,10 @@ import androidx.preference.PreferenceManager
 import java.io.File
 import java.security.InvalidParameterException
 import java.util.concurrent.TimeUnit.MILLISECONDS
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import mozilla.components.concept.engine.Engine
 import mozilla.components.concept.engine.Engine.HttpsOnlyMode
 import mozilla.components.feature.automotive.isAndroidAutomotiveAvailable
@@ -106,9 +111,6 @@ class Settings(
         private const val ASK_TO_ALLOW_INT = 1
         private const val ALLOWED_INT = 2
         private const val INACTIVE_TAB_MINIMUM_TO_SHOW_AUTO_CLOSE_DIALOG = 20
-
-        const val LONGFOX_PEEK_ANIMATION_MAX_SHOWS = 5
-        const val LONGFOX_PEEK_ANIMATION_LAUNCH_INTERVAL = 3
 
         const val THIRTY_SECONDS_MS = 30 * 1000L
         const val FOUR_HOURS_MS = 60 * 60 * 4 * 1000L
@@ -303,6 +305,13 @@ class Settings(
         booleanPreference(
             appContext.getPreferenceKey(R.string.pref_key_show_top_sites),
             default = { homescreenSections[HomeScreenSection.TOP_SITES] == true },
+        )
+
+    /** Indicates whether or not the top frecent sites are shown along with the pinned top sites. */
+    var showTopFrecentSites by
+        booleanPreference(
+            appContext.getPreferenceKey(R.string.pref_key_show_top_frecent_sites),
+            default = true,
         )
 
     /** Indicates whether or not the privacy report should be shown on the home screen. */
@@ -524,6 +533,16 @@ class Settings(
         )
 
     /**
+     * The [mozilla.components.concept.sync.FxAEntryPoint.entryName] of the latest authentication flow started by the
+     * app, or `null` if there is none. It is kept until a flow completes.
+     */
+    var lastAuthFlowEntrypoint: String?
+        get() = preferences.getString(lastAuthFlowEntrypointKey, null)
+        set(value) = preferences.edit { putString(lastAuthFlowEntrypointKey, value) }
+
+    private val lastAuthFlowEntrypointKey = appContext.getPreferenceKey(R.string.pref_key_last_auth_flow_entrypoint)
+
+    /**
      * Whether the `referrals` ping has already been submitted for this profile. A referral code must only ever be
      * reported once.
      */
@@ -565,11 +584,25 @@ class Settings(
             persistDefaultIfNotExists = true,
         )
 
-    var currentWallpaperName by
+    private var storedWallpaperName by
         stringPreference(
             appContext.getPreferenceKey(R.string.pref_key_current_wallpaper),
-            default = Wallpaper.EdgeToEdge.name,
+            default = Wallpaper.Gradient.name,
         )
+
+    /** The name of the selected wallpaper. A name stored before the wallpapers were renamed is migrated on read. */
+    var currentWallpaperName: String
+        get() {
+            val storedName = storedWallpaperName
+            val name = Wallpaper.migrateLegacyName(storedName)
+            if (name != storedName) {
+                storedWallpaperName = name
+            }
+            return name
+        }
+        set(value) {
+            storedWallpaperName = value
+        }
 
     /**
      * A cache of the text color to use on text overlaying the current wallpaper. The value will be `0` if the color is
@@ -599,20 +632,6 @@ class Settings(
         longPreference(
             appContext.getPreferenceKey(R.string.pref_key_current_wallpaper_card_color_dark),
             default = 0,
-        )
-
-    /** Indicates if the current legacy wallpaper should be migrated. */
-    var shouldMigrateLegacyWallpaper by
-        booleanPreference(
-            key = appContext.getPreferenceKey(R.string.pref_key_should_migrate_wallpaper),
-            default = true,
-        )
-
-    /** Indicates if the current legacy wallpaper card colors should be migrated. */
-    var shouldMigrateLegacyWallpaperCardColors by
-        booleanPreference(
-            key = appContext.getPreferenceKey(R.string.pref_key_should_migrate_wallpaper_card_colors),
-            default = true,
         )
 
     /** Indicates if the wallpaper onboarding dialog should be shown. */
@@ -669,6 +688,23 @@ class Settings(
         booleanPreference(
             key = appContext.getPreferenceKey(R.string.pref_key_show_menu_banner),
             default = true,
+        )
+
+    /**
+     * Whether the promotional banner for the menu customization feature can still be shown. Turned off when the user
+     * dismisses the banner or customizes the menu.
+     */
+    var shouldShowCustomizeMenuBanner by
+        booleanPreference(
+            key = appContext.getPreferenceKey(R.string.pref_key_show_customize_menu_banner),
+            default = true,
+        )
+
+    /** How many times the menu was shown with the menu customization promotional banner. */
+    var customizeMenuBannerViewCount by
+        intPreference(
+            key = appContext.getPreferenceKey(R.string.pref_key_customize_menu_banner_view_count),
+            default = 0,
         )
 
     var defaultSearchEngineName by
@@ -736,7 +772,7 @@ class Settings(
                         packageManagerCompatHelper = packageManagerCompatHelper,
                         packageName = packageName,
                         logger = logger,
-                    )
+                    ) ?: 0L
                 } else {
                     0L
                 }
@@ -1111,11 +1147,7 @@ class Settings(
                 true
             }
             alwaysOpenTheLastTabWhenOpeningTheApp -> {
-                if (lastHomeActivity > lastBrowseActivity) {
-                    true
-                } else {
-                    false
-                }
+                !enableHomepageAsNewTab && lastHomeActivity > lastBrowseActivity
             }
             else -> {
                 false
@@ -1733,19 +1765,6 @@ class Settings(
      */
     fun shouldDeleteAnyDataOnQuit() = DeleteBrowsingDataOnQuitType.entries.any { getDeleteDataOnQuit(it) }
 
-    val passwordsEncryptionKeyGenerated by
-        booleanPreference(
-            appContext.getPreferenceKey(R.string.pref_key_encryption_key_generated),
-            false,
-        )
-
-    fun recordPasswordsEncryptionKeyGenerated() = preferences.edit {
-        putBoolean(
-            appContext.getPreferenceKey(R.string.pref_key_encryption_key_generated),
-            true,
-        )
-    }
-
     @VisibleForTesting(otherwise = PRIVATE)
     internal val loginsSecureWarningSyncCount =
         counterPreference(
@@ -2123,6 +2142,20 @@ class Settings(
             default = appContext.getString(R.string.pref_key_open_links_in_youtube_never),
         )
 
+    /** Check to see if we should open a YouTube link in the YouTube app */
+    fun shouldOpenYoutubeInApp(): Boolean {
+        return when (openLinksInYoutube) {
+            appContext.getString(R.string.pref_key_open_links_in_youtube_always) -> true
+            appContext.getString(R.string.pref_key_open_links_in_youtube_ask) -> true
+            else -> false
+        }
+    }
+
+    /** Check to see if we need to prompt the user before opening a YouTube link in the YouTube app */
+    fun shouldPromptOpenYoutubeInApp(): Boolean {
+        return openLinksInYoutube == appContext.getString(R.string.pref_key_open_links_in_youtube_ask)
+    }
+
     /** Whether the in-development open links in YouTube app preference is revealed via secret settings. */
     var openLinksInYoutubeFeatureEnabled by
         booleanPreference(
@@ -2383,6 +2416,23 @@ class Settings(
         )
 
     /**
+     * Feature flag that indicates if the save credit card prompt can save the security code. The same value is passed
+     * to the engine so that Gecko captures the security code only when this is true.
+     */
+    var isCreditCardSecurityCodeEnabled by
+        booleanPreference(
+            key = appContext.getPreferenceKey(R.string.pref_key_credit_cards_enable_security_code),
+            default = { FxNimbus.features.creditCardSecurityCode.value().enabled },
+        )
+
+    /** Stores the user choice from the "Save security codes" toggle in the save credit card prompt. */
+    var shouldSaveCreditCardSecurityCode by
+        booleanPreference(
+            key = appContext.getPreferenceKey(R.string.pref_key_credit_cards_save_security_code),
+            default = true,
+        )
+
+    /**
      * Stores the user choice from the "Autofill Addresses" settings for whether save and autofill addresses should be
      * enabled or not. If set to `true` when the user focuses on address fields in a webpage an Android prompt is shown,
      * allowing the selection of an address details to be automatically filled in the webpage fields.
@@ -2479,7 +2529,7 @@ class Settings(
         )
 
     /**
-     * Whether the Sync sign-in card can be shown during initial onboarding for users whose Firefox install is
+     * Whether the pairing sync card can be shown during initial onboarding for users whose Firefox install is
      * attributed to a pairing campaign link.
      */
     var isPairingSignInPromptEnabled by
@@ -2681,16 +2731,22 @@ class Settings(
             default = { FxNimbus.features.adsClientForStories.value().enabled },
         )
 
-    /** Indicates if more shortcuts should be shown. */
-    var showMoreShortcuts by
-        booleanPreference(
-            key = appContext.getPreferenceKey(R.string.pref_key_show_more_shortcuts),
-            default = { FxNimbus.features.showMoreShortcuts.value().enabled },
-        )
-
     /** Indicates if the regional default shortcuts are enabled. */
     val enableRegionalDefaultShortcuts: Boolean
         get() = FxNimbus.features.regionalDefaultShortcuts.value().enabled
+
+    /** Indicates if videos are shown in picture-in-picture by cloning them into a window of their own. */
+    var enablePictureInPictureWindow by
+        booleanPreference(
+            key = appContext.getPreferenceKey(R.string.pref_key_enable_picture_in_picture_window),
+            default = { FxNimbus.features.pictureInPictureWindow.value().enabled },
+        )
+
+    /** Indicates if videos can be shown in a picture-in-picture window of their own on this device. */
+    val isPictureInPictureWindowAvailable: Boolean
+        get() =
+            enablePictureInPictureWindow &&
+                appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
     /** Indicates if the Homepage Weather Widget is enabled. */
     var enableHomepageWeatherWidget by
@@ -2862,13 +2918,6 @@ class Settings(
             default = { FxNimbus.features.microsurveys.value().enabled },
         )
 
-    /** Nimbus controlled feature flag that Indicates if the Shake to Summarize feature should be enabled */
-    var shakeToSummarizeFeatureFlagEnabled by
-        booleanPreference(
-            key = appContext.getPreferenceKey(R.string.pref_key_enable_shake_to_summarize),
-            default = { FxNimbus.features.shakeToSummarize.value().enabled },
-        )
-
     /**
      * Secret-settings override for the tab reload cover base feature. Defaults to the Nimbus `tab-reload-cover.enabled`
      * value so the toggle initially reflects the Nimbus configuration; once toggled, the pref becomes the source of
@@ -2939,11 +2988,11 @@ class Settings(
             default = false,
         )
 
-    /** Forces GPI (Google Play Integrity) authentication for IPProtection, set through Secret Settings. */
+    /** Whether IPProtection uses GPI (Google Play Integrity) while signed out. */
     var ipProtectionUseGpi by
         booleanPreference(
             key = appContext.getPreferenceKey(R.string.pref_key_ip_protection_use_gpi),
-            default = false,
+            default = { FxNimbus.features.ipProtection.value().useGpiWhenSignedOut },
         )
 
     /** Indicates if the user has already toggled the VPN on. */
@@ -2976,6 +3025,21 @@ class Settings(
 
     private val lastDataLimitNoticeCycleResetTimeKey =
         appContext.getPreferenceKey(R.string.pref_key_ip_protection_last_data_limit_notice_cycle_reset_time)
+
+    /** The reset time of the most recently observed metered VPN usage cycle. */
+    var ipProtectionLastUsageCycleResetTime: String?
+        get() = preferences.getString(lastUsageCycleResetTimeKey, null)
+        set(value) = preferences.edit { putString(lastUsageCycleResetTimeKey, value) }
+
+    private val lastUsageCycleResetTimeKey =
+        appContext.getPreferenceKey(R.string.pref_key_ip_protection_last_usage_cycle_reset_time)
+
+    var ipProtectionUsageQuotaResetPromptPending: Boolean
+        get() = preferences.getBoolean(usageQuotaResetPromptPendingKey, false)
+        set(value) = preferences.edit { putBoolean(usageQuotaResetPromptPendingKey, value) }
+
+    private val usageQuotaResetPromptPendingKey =
+        appContext.getPreferenceKey(R.string.pref_key_ip_protection_usage_quota_reset_prompt_pending)
 
     /** Indicates if the IPProtection onboarding bottom sheet feature variable is enabled via Nimbus. */
     val shouldShowIPProtectionOnboardingBottomSheet: Boolean
@@ -3059,12 +3123,20 @@ class Settings(
             default = 0,
         )
 
-    /** Feature flag that indicates if the Import Passwords feature is enabled. */
-    var importPasswordsFeatureFlagEnabled by
+    /** Feature flag to enable or disable Import Passwords feature through Secret Setting */
+    var overrideImportPasswordsEnabled by
         booleanPreference(
             key = appContext.getPreferenceKey(R.string.pref_key_enable_import_passwords),
             default = false,
         )
+
+    /**
+     * Indicates if the Import Passwords feature is available for the user.
+     *
+     * The flag is backed by a nimbus flag, with an option to override it through secret settings.
+     */
+    val isImportPasswordsAvailable: Boolean
+        get() = FxNimbus.features.importPasswords.value().enabled || overrideImportPasswordsEnabled
 
     /** Feature flag that indicates if the "Check Archived Version" button is shown on eligible error pages. */
     var isWaybackMachineEnabled by
@@ -3270,6 +3342,20 @@ class Settings(
             default = false,
         )
 
+    /** The value of [isDefaultBrowser], and every change of it. */
+    val isDefaultBrowserFlow: Flow<Boolean> = callbackFlow {
+        val key = appContext.getPreferenceKey(R.string.pref_key_default_browser)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changedKey ->
+            if (changedKey == null || changedKey == key) {
+                trySend(isDefaultBrowser)
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        send(isDefaultBrowser)
+        awaitClose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+        .distinctUntilChanged()
+
     /** Indicates if the sponsored tiles are suppressed. */
     var suppressSponsoredTopSitesEnabled by
         booleanPreference(
@@ -3305,7 +3391,7 @@ class Settings(
     var tabGroupsEnabled by
         booleanPreference(
             key = appContext.getPreferenceKey(R.string.pref_key_tab_groups),
-            default = { DefaultTabManagementFeatureHelper.tabGroupsEnabled },
+            default = true,
         )
 
     /** Whether drag and drop is enabled for the Tab Groups feature. */
@@ -3346,6 +3432,20 @@ class Settings(
             key = appContext.getPreferenceKey(R.string.pref_key_show_tab_groups_in_menu),
             default = { DefaultTabManagementFeatureHelper.showTabGroupsInMenu },
         )
+
+    /** [showTabGroupsInMenu], emitting its current value and then every change. */
+    val showTabGroupsInMenuFlow: Flow<Boolean> = callbackFlow {
+        val key = appContext.getPreferenceKey(R.string.pref_key_show_tab_groups_in_menu)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changedKey ->
+            if (changedKey == null || changedKey == key) {
+                trySend(showTabGroupsInMenu)
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        send(showTabGroupsInMenu)
+        awaitClose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+        .distinctUntilChanged()
 
     /** Whether the Native Share Sheet feature is enabled. */
     var nativeShareSheetEnabled by
@@ -3411,9 +3511,6 @@ class Settings(
             default = { FxNimbus.features.addressbarFocusMode.value().enabled },
         )
 
-    /** Whether customizing the browser menu is allowed. */
-    val isMenuCustomizationEnabled = true
-
     /** Whether entering the browser menu customization screen is allowed. */
     var isMenuCustomizationScreenEnabled by
         booleanPreference(
@@ -3421,42 +3518,12 @@ class Settings(
             default = { false },
         )
 
-    /** Whether Longfox is enabled. */
-    var longfoxEnabled by
+    /** Whether customizing the items of the browser menu Tools section is allowed. */
+    var isToolsMenuCustomizationEnabled by
         booleanPreference(
-            key = appContext.getPreferenceKey(R.string.pref_key_enable_longfox),
-            default = { FxNimbus.features.longfox.value().enabled },
+            key = appContext.getPreferenceKey(R.string.pref_key_enable_tools_menu_customization),
+            default = { false },
         )
-
-    /**
-     * Number of times the app has been foregrounded (cold start or returned from background). Used to gate the longfox
-     * peek animation.
-     */
-    var appLaunchCount by
-        intPreference(
-            key = appContext.getPreferenceKey(R.string.pref_key_app_launch_count),
-            default = 0,
-        )
-
-    /**
-     * Number of times the longfox peek animation has been shown on the homepage. Capped at
-     * [LONGFOX_PEEK_ANIMATION_MAX_SHOWS]; once reached the animation is no longer shown.
-     */
-    var longfoxPeekAnimationShownCount by
-        intPreference(
-            key = appContext.getPreferenceKey(R.string.pref_key_longfox_peek_animation_shown_count),
-            default = 0,
-        )
-
-    /**
-     * Returns true when the longfox peek animation should be armed for the current app foreground: feature enabled, not
-     * yet reached the show cap, and on every Nth launch.
-     */
-    fun shouldShowLongfoxPeekAnimationThisTime(): Boolean =
-        longfoxEnabled &&
-            longfoxPeekAnimationShownCount < LONGFOX_PEEK_ANIMATION_MAX_SHOWS &&
-            appLaunchCount > 0 &&
-            appLaunchCount % LONGFOX_PEEK_ANIMATION_LAUNCH_INTERVAL == 0
 
     /** Indicates whether the app should automatically clean up downloaded files. */
     fun shouldCleanUpDownloadsAutomatically(): Boolean {
@@ -3488,13 +3555,6 @@ class Settings(
             default = { FxNimbus.features.uninstallSurvey.value().enabled },
         )
 
-    /** Indicates if the OLED theme is enabled. */
-    var enableOledTheme by
-        booleanPreference(
-            key = appContext.getPreferenceKey(R.string.pref_key_enable_oled_theme),
-            default = { FxNimbus.features.oledTheme.value().enabled },
-        )
-
     /** Indicates if Homepage Customization is enabled. */
     var enableHomepageCustomization by
         booleanPreference(
@@ -3509,12 +3569,13 @@ class Settings(
             default = { FxNimbus.features.homepageTrendingRecentSearch.value().enabled },
         )
 
-    /** Indicates if the Android PDF tools are enabled for the PDF viewer. */
-    var enablePdfTools by
-        booleanPreference(
-            key = appContext.getPreferenceKey(R.string.pref_key_enable_pdf_tools),
-            default = { FxNimbus.features.pdfViewer.value().androidUiTools },
-        )
+    /**
+     * Indicates if the Android PDF tools are enabled for the PDF viewer.
+     *
+     * When no experiment sets this value, it should follow the same build default as pdfjs.enableAndroidEditing.
+     */
+    val enablePdfTools: Boolean
+        get() = FxNimbus.features.pdfViewer.value().enablePdfSignatures ?: Config.channel.isNightlyOrDebug
 
     var accountSettingsNewUi by
         booleanPreference(
@@ -3529,10 +3590,15 @@ class Settings(
             default = { FxNimbus.features.accountSyncDecouple.value().enabled },
         )
 
+    /**
+     * Feature flag that indicates if the Trust Panel shows the certificate details of the current website, with the EU
+     * trust mark for websites that present a QWAC. The flag is backed by a Nimbus flag, with an option to override it
+     * through secret settings.
+     */
     var isQwacUiEnabled by
         booleanPreference(
             key = appContext.getPreferenceKey(R.string.pref_key_enable_qwac_ui),
-            default = false,
+            default = { FxNimbus.features.qwacUi.value().enabled },
         )
 
     private var powerSavingModeAutoPreference by

@@ -185,6 +185,7 @@ export var Policies = {
         ],
         ["SmartWindow", [], "browser.ai.control.smartWindow"],
         ["SpeechRecognition", [], "browser.ai.control.speechRecognition"],
+        ["CustomWidgets", [], "browser.ai.control.generatedWidgets"],
       ];
 
       const defaultItem = param.Default;
@@ -421,6 +422,13 @@ export var Policies = {
         lazy.PoliciesUtils.setDefaultPref(
           "network.auth.private-browsing-sso",
           param.PrivateBrowsing,
+          locked
+        );
+      }
+      if ("DisabledSchemes" in param) {
+        lazy.PoliciesUtils.setDefaultPref(
+          "network.http.auth.disabled-schemes",
+          param.DisabledSchemes.join(","),
           locked
         );
       }
@@ -3720,7 +3728,7 @@ export var Policies = {
         let matchPatterns;
 
         if (!matches.length || matches.includes("*")) {
-          matchPatterns = [new MatchPattern("<all_urls>")];
+          matchPatterns = [new MatchPattern("*://*/*")];
         } else {
           matchPatterns = matches.map(this.intoMatchPattern);
 

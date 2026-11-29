@@ -11,6 +11,8 @@ import io.mockk.mockk
 import io.mockk.verify
 import io.mockk.verifyAll
 import kotlin.test.assertNotNull
+import mozilla.components.browser.engine.gecko.facts.GeckoEngineSessionStateFacts
+import mozilla.components.browser.session.storage.facts.SessionStorageFacts
 import mozilla.components.browser.thumbnails.facts.BrowserThumbnailsFacts
 import mozilla.components.compose.browser.awesomebar.AwesomeBarFacts as ComposeAwesomeBarFacts
 import mozilla.components.feature.autofill.facts.AutofillFacts
@@ -60,10 +62,12 @@ import org.mozilla.fenix.GleanMetrics.MediaNotification
 import org.mozilla.fenix.GleanMetrics.NativeShareSheet
 import org.mozilla.fenix.GleanMetrics.PerfAwesomebar
 import org.mozilla.fenix.GleanMetrics.ProgressiveWebApp
+import org.mozilla.fenix.GleanMetrics.SessionStorage
 import org.mozilla.fenix.GleanMetrics.ShareSheet
 import org.mozilla.fenix.GleanMetrics.SitePermissions
 import org.mozilla.fenix.GleanMetrics.SyncedTabs
 import org.mozilla.fenix.GleanMetrics.TrackingProtection
+import org.mozilla.fenix.browser.TabGroupContextMenuCandidate
 import org.mozilla.fenix.components.metrics.ReleaseMetricController.Companion
 import org.mozilla.fenix.components.metrics.ReleaseMetricController.Companion.SHARE_LINK_CONTEXT_MENU_ITEM_ID
 import org.mozilla.fenix.helpers.FenixGleanTestRule
@@ -806,6 +810,28 @@ class MetricControllerTest {
     }
 
     @Test
+    fun `WHEN the open-in-tab-group context menu item is tapped THEN item_tapped is recorded as open_in_tab_group`() {
+        val controller = createReleaseMetricController()
+        val fact =
+            Fact(
+                Component.FEATURE_CONTEXTMENU,
+                mockk(relaxed = true),
+                ContextMenuFacts.Items.ITEM,
+                metadata = mapOf("item" to TabGroupContextMenuCandidate.OPEN_IN_TAB_GROUP_ID),
+            )
+
+        assertNull(ContextMenu.itemTapped.testGetValue())
+
+        with(controller) {
+            fact.process()
+        }
+
+        val tappedEvents = ContextMenu.itemTapped.testGetValue()
+        assertEquals(1, tappedEvents?.size)
+        assertEquals("open_in_tab_group", tappedEvents?.single()?.extra?.get("named"))
+    }
+
+    @Test
     fun `WHEN processing a CreditCardAutofillDialog fact THEN the right metric is recorded`() {
         val controller = createReleaseMetricController()
         val action = mockk<Action>(relaxed = true)
@@ -1364,6 +1390,115 @@ class MetricControllerTest {
         }
 
         assertNull(BrowserThumbnails.captureDuration.testGetValue())
+    }
+
+    @Test
+    fun `WHEN session storage restore fact is processed THEN the restore event is recorded`() {
+        val controller = createReleaseMetricController()
+
+        controller.run {
+            Fact(
+                    component = Component.BROWSER_SESSION_STORAGE,
+                    action = Action.IMPLEMENTATION_DETAIL,
+                    item = SessionStorageFacts.Items.RESTORE,
+                    metadata =
+                        mapOf(
+                            SessionStorageFacts.Metadata.DURATION_MS to 42L,
+                            SessionStorageFacts.Metadata.FILE_BYTES to 1000L,
+                            SessionStorageFacts.Metadata.TABS_IN_FILE to 4,
+                            SessionStorageFacts.Metadata.TABS_RESTORED to 3,
+                        ),
+                )
+                .process()
+        }
+
+        assertEquals(
+            mapOf("duration_ms" to "42", "file_bytes" to "1000", "tabs_in_file" to "4", "tabs_restored" to "3"),
+            SessionStorage.restoreCompleted.testGetValue()?.single()?.extra,
+        )
+    }
+
+    @Test
+    fun `WHEN session storage restore fact has missing metadata THEN no restore event is recorded`() {
+        val controller = createReleaseMetricController()
+
+        controller.run {
+            Fact(
+                    component = Component.BROWSER_SESSION_STORAGE,
+                    action = Action.IMPLEMENTATION_DETAIL,
+                    item = SessionStorageFacts.Items.RESTORE,
+                    metadata = null,
+                )
+                .process()
+        }
+
+        assertNull(SessionStorage.restoreCompleted.testGetValue())
+    }
+
+    @Test
+    fun `WHEN session storage save fact is processed THEN duration, file size and bytes per tab are recorded`() {
+        val controller = createReleaseMetricController()
+
+        controller.run {
+            Fact(
+                    component = Component.BROWSER_SESSION_STORAGE,
+                    action = Action.IMPLEMENTATION_DETAIL,
+                    item = SessionStorageFacts.Items.SAVE,
+                    metadata =
+                        mapOf(
+                            SessionStorageFacts.Metadata.DURATION_MS to 5L,
+                            SessionStorageFacts.Metadata.FILE_BYTES to 900L,
+                            SessionStorageFacts.Metadata.TABS_IN_FILE to 3,
+                        ),
+                )
+                .process()
+        }
+
+        assertEquals(1L, SessionStorage.saveDuration.testGetValue()?.count)
+        assertEquals(900L, SessionStorage.saveFileSize.testGetValue()?.sum)
+        assertEquals(300L, SessionStorage.saveBytesPerTab.testGetValue()?.sum)
+    }
+
+    @Test
+    fun `WHEN session storage save fact has missing metadata THEN nothing is recorded`() {
+        val controller = createReleaseMetricController()
+
+        controller.run {
+            Fact(
+                    component = Component.BROWSER_SESSION_STORAGE,
+                    action = Action.IMPLEMENTATION_DETAIL,
+                    item = SessionStorageFacts.Items.SAVE,
+                    metadata = mapOf(SessionStorageFacts.Metadata.DURATION_MS to 5L),
+                )
+                .process()
+        }
+
+        assertNull(SessionStorage.saveDuration.testGetValue())
+        assertNull(SessionStorage.saveFileSize.testGetValue())
+        assertNull(SessionStorage.saveBytesPerTab.testGetValue())
+    }
+
+    @Test
+    fun `WHEN engine state restored fact is processed THEN engine state length and history entries are recorded`() {
+        val controller = createReleaseMetricController()
+
+        controller.run {
+            Fact(
+                    component = Component.BROWSER_ENGINE_GECKO,
+                    action = Action.IMPLEMENTATION_DETAIL,
+                    item = GeckoEngineSessionStateFacts.Items.STATE_RESTORED,
+                    metadata =
+                        mapOf(
+                            GeckoEngineSessionStateFacts.Metadata.ENGINE_STATE_LENGTH to 2048,
+                            GeckoEngineSessionStateFacts.Metadata.HISTORY_ENTRIES to 12,
+                        ),
+                )
+                .process()
+        }
+
+        assertEquals(2048L, SessionStorage.engineStateLength.testGetValue()?.sum)
+        assertEquals(1L, SessionStorage.historyEntries.testGetValue()?.count)
+        assertEquals(12L, SessionStorage.historyEntries.testGetValue()?.sum)
     }
 
     @Test

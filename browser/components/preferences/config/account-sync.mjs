@@ -877,11 +877,9 @@ let perDeviceSyncEnabled = Services.prefs.getBoolPref(
 SettingGroupManager.registerGroups({
   defaultBrowserSync: createDefaultBrowserConfig({
     includeIsDefaultPane: false,
-    inProgress: true,
     hiddenFromSearch: true,
   }),
   accountDisabled: {
-    inProgress: true,
     hidden: accountsEnabled,
     items: [
       {
@@ -895,7 +893,6 @@ SettingGroupManager.registerGroups({
     ],
   },
   account: {
-    inProgress: true,
     l10nId: "account-group-label2",
     headingLevel: 2,
     iconSrc: "chrome://browser/skin/preferences/mozilla-logo.svg",
@@ -993,7 +990,6 @@ SettingGroupManager.registerGroups({
     ],
   },
   sync: {
-    inProgress: true,
     l10nId: "sync-group-label",
     headingLevel: 2,
     iconSrc: "chrome://browser/skin/sync.svg",
@@ -1004,7 +1000,7 @@ SettingGroupManager.registerGroups({
         id: "syncCwtsMigrationNotification",
         l10nId: "sync-cwts-migration-notification",
         control: "moz-message-bar",
-        supportPage: "how-do-i-choose-what-information-sync-firefox",
+        supportPage: "how-sync-choices-work-across-your-devices",
         controlAttrs: {
           dismissable: true,
           role: "status",

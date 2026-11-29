@@ -135,6 +135,15 @@ class TimeStamp;
 class CurrentX11TimeGetter;
 #endif
 
+namespace layers {
+class NativeLayerRootRemoteWaylandParent;
+class NativeLayerRootWayland;
+}  // namespace layers
+
+namespace gfx {
+class DataSourceSurface;
+}  // namespace gfx
+
 namespace widget {
 class DBusMenuBar;
 class Screen;
@@ -146,8 +155,6 @@ class nsWindowWaylandToplevel;
 class nsWindowWaylandPopup;
 }  // namespace widget
 }  // namespace mozilla
-
-class gfxImageSurface;
 
 class nsWindow : public nsIWidget {
  public:
@@ -264,6 +271,7 @@ class nsWindow : public nsIWidget {
   void SetIcon(const nsAString& aIconSpec) override;
   void SetWindowClass(const nsAString& xulWinType, const nsAString& xulWinClass,
                       const nsAString& xulWinName) override;
+  void UpdateWindowClass(const nsAString& aXulWinClass) override;
   LayoutDeviceIntPoint WidgetToScreenOffset() override;
   DesktopIntPoint WidgetToScreenOffsetUnscaled();
   void CaptureRollupEvents(bool aDoCapture) override;
@@ -372,7 +380,6 @@ class nsWindow : public nsIWidget {
 
   static guint32 sLastButtonPressTime;
 
-  MozContainer* GetMozContainer() { return mContainer; }
   GdkWindow* GetGdkWindow() const { return mGdkWindow; }
   void SetGdkWindow(GdkWindow* aGdkWindow);
   GdkWindow* GetToplevelGdkWindow() const;
@@ -439,7 +446,7 @@ class nsWindow : public nsIWidget {
       uint32_t aPointerOrientation,
       nsISynthesizedEventCallback* aCallback) override;
 
-  nsresult SynthesizeNativeTouchPadPinch(TouchpadGesturePhase aEventPhase,
+  nsresult SynthesizeNativeTouchpadPinch(TouchpadGesturePhase aEventPhase,
                                          float aScale,
                                          LayoutDeviceIntPoint aPoint,
                                          int32_t aModifierFlags) override;
@@ -521,8 +528,9 @@ class nsWindow : public nsIWidget {
 
   void GtkWidgetDestroyHandler(GtkWidget* aWidget);
 
-  void SetDragPopupSurface(RefPtr<gfxImageSurface> aDragPopupSurface,
-                           const LayoutDeviceIntRegion& aInvalidRegion);
+  void SetDragPopupSurface(
+      RefPtr<mozilla::gfx::DataSourceSurface> aDragPopupSurface,
+      const LayoutDeviceIntRegion& aInvalidRegion);
 
   static nsWindow* FromGtkWidget(GtkWidget* widget);
   static nsWindow* FromGdkWindow(GdkWindow* window);
@@ -553,10 +561,19 @@ class nsWindow : public nsIWidget {
 
   // Native implementation of OnMap() event for X11/Wayland.
   virtual void OnMapNative() {}
+  virtual void OnUnmapNative() {}
+
+  virtual void CreateVSyncSource() {}
+  virtual void DeleteVSyncSource() {}
 
   virtual void EnableVSyncSource() {}
   virtual void DisableVSyncSource() {}
   virtual void WatchHiddenVSyncSource() {}
+
+  virtual bool IsFullscreenSupported() { return true; };
+
+  virtual void StartWindowDrag(int aX, int aY, int aTime);
+  virtual void ResizeWindowDrag(GdkWindowEdge aEdge, GdkEventButton* aEvent);
 
   // event handling code
   void DispatchActivateEvent(void);
@@ -619,8 +636,6 @@ class nsWindow : public nsIWidget {
   void CreateAndPutGdkScrollEvent(mozilla::LayoutDeviceIntPoint aPoint,
                                   double aDeltaX, double aDeltaY);
 
-  bool IsFullscreenSupported();
-
   nsCString mGtkWindowAppClass;
   nsCString mGtkWindowAppName;
   nsCString mGtkWindowRoleName;
@@ -633,8 +648,14 @@ class nsWindow : public nsIWidget {
   void* mEGLWindow = nullptr;
 #ifdef MOZ_WAYLAND
   RefPtr<mozilla::widget::WaylandSurface> mSurface;
+  RefPtr<mozilla::layers::NativeLayerRootRemoteWaylandParent>
+      mNativeLayerRootRemoteWaylandParent;
+  // The "real" NativeLayerRoot that receives surfaces from the layers
+  // managed by mNativeLayerRootRemoteWaylandParent.
+  RefPtr<mozilla::layers::NativeLayerRootWayland>
+      mNativeLayerRootForRemoteWaylandParent;
 #endif
-  RefPtr<gfxImageSurface> mDragPopupSurface;
+  RefPtr<mozilla::gfx::DataSourceSurface> mDragPopupSurface;
   LayoutDeviceIntRegion mDragPopupSurfaceRegion;
 
   PlatformCompositorWidgetDelegate* mCompositorWidgetDelegate = nullptr;
@@ -781,6 +802,11 @@ class nsWindow : public nsIWidget {
   // size/focus etc.
   bool mWaitingToSessionRestore : 1;
 
+  // Set together with mWaitingToSessionRestore and kept until session restore
+  // finishes, so that a window shown while it runs, which is a restored one,
+  // neither uses the launch activation token nor requests activation.
+  bool mWaitingToFocusRestore : 1;
+
   // all of our DND stuff
   void InitDragEvent(mozilla::WidgetDragEvent& aEvent);
 
@@ -799,6 +825,11 @@ class nsWindow : public nsIWidget {
   WindowRenderer* GetWindowRenderer() override;
   void DidGetNonBlankPaint() override;
 
+  void CreateCompositor(int aWidth, int aHeight) override;
+  void DestroyCompositor() override;
+#ifdef MOZ_WAYLAND
+  void CloseNativeLayerRootRemoteWaylandParent();
+#endif
   void SetCompositorWidgetDelegate(CompositorWidgetDelegate* delegate) override;
 
   void UpdateMozWindowActive();

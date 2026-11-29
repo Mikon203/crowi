@@ -1306,21 +1306,15 @@ gfxFloat gfxTextRun::GetAdvanceWidth(
 
   // Account for all remaining spacing here. This is more efficient than
   // processing it along with the glyphs.
-  if (aProvider && (mFlags & gfx::ShapedTextFlags::TEXT_ENABLE_SPACING)) {
-    uint32_t i;
-    AutoTArray<PropertyProvider::Spacing, 200> spacingBuffer;
-    if (spacingBuffer.AppendElements(aRange.Length(), fallible)) {
-      if (GetAdjustedSpacing(this, ligatureRange, *aProvider,
-                             spacingBuffer.Elements())) {
-        for (i = 0; i < ligatureRange.Length(); ++i) {
-          PropertyProvider::Spacing* space = &spacingBuffer[i];
-          result += space->mBefore + space->mAfter;
-        }
-        if (aSpacing) {
-          aSpacing->mBefore = spacingBuffer[0].mBefore;
-          aSpacing->mAfter = spacingBuffer.LastElement().mAfter;
-        }
-      }
+  AutoTArray<PropertyProvider::Spacing, 200> spacingBuffer;
+  if (GetAdjustedSpacingArray(aRange, aProvider, ligatureRange,
+                              &spacingBuffer)) {
+    for (const PropertyProvider::Spacing& space : spacingBuffer) {
+      result += space.mBefore + space.mAfter;
+    }
+    if (aSpacing) {
+      aSpacing->mBefore = spacingBuffer[0].mBefore;
+      aSpacing->mAfter = spacingBuffer.LastElement().mAfter;
     }
   }
 
@@ -1665,16 +1659,14 @@ bool gfxTextRun::SetSpaceGlyphIfSimple(gfxFont* aFont, uint32_t aCharIndex,
                                        char16_t aSpaceChar,
                                        gfx::ShapedTextFlags aOrientation) {
   uint32_t spaceGlyph = aFont->GetSpaceGlyph();
-  if (!spaceGlyph || !CompressedGlyph::IsSimpleGlyphID(spaceGlyph)) {
+  if (!spaceGlyph || !CompressedGlyph::IsSimpleGlyphID(spaceGlyph) ||
+      (aOrientation & gfx::ShapedTextFlags::TEXT_ORIENT_VERTICAL_UPRIGHT)) {
     return false;
   }
 
-  gfxFont::Orientation fontOrientation =
-      (aOrientation & gfx::ShapedTextFlags::TEXT_ORIENT_VERTICAL_UPRIGHT)
-          ? nsFontMetrics::eVertical
-          : nsFontMetrics::eHorizontal;
-  uint32_t spaceWidthAppUnits = NS_lroundf(
-      aFont->GetMetrics(fontOrientation).spaceWidth * mAppUnitsPerDevUnit);
+  uint32_t spaceWidthAppUnits =
+      NS_lroundf(aFont->GetMetrics(nsFontMetrics::eHorizontal).spaceWidth *
+                 mAppUnitsPerDevUnit);
   if (!CompressedGlyph::IsSimpleAdvance(spaceWidthAppUnits)) {
     return false;
   }
@@ -2359,7 +2351,7 @@ already_AddRefed<gfxFont> gfxFontGroup::GetFirstValidFont(
   // we want the first font whose unicode-range does not exclude <space>,
   // regardless of whether it in fact supports the <space> character.
   auto isValidForChar = [](gfxFont* aFont, uint32_t aCh) -> bool {
-    if (!aFont) {
+    if (!aFont || !aFont->Valid()) {
       return false;
     }
     if (aCh == kCSSFirstAvailableFont) {

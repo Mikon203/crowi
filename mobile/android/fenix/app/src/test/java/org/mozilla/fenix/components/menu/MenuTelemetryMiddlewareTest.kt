@@ -19,14 +19,13 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mozilla.fenix.GleanMetrics.AppMenu
+import org.mozilla.fenix.GleanMetrics.CustomizeMenu
 import org.mozilla.fenix.GleanMetrics.Events
 import org.mozilla.fenix.GleanMetrics.HomeMenu
 import org.mozilla.fenix.GleanMetrics.ReaderMode
 import org.mozilla.fenix.GleanMetrics.Translations
 import org.mozilla.fenix.components.menu.middleware.MenuTelemetryMiddleware
 import org.mozilla.fenix.components.menu.store.MenuAction
-import org.mozilla.fenix.components.menu.store.MenuState
-import org.mozilla.fenix.components.menu.store.MenuStore
 import org.mozilla.fenix.helpers.FenixGleanTestRule
 import org.mozilla.fenix.tabgroups.flow.TabGroupFlowEntryPoint
 import org.robolectric.RobolectricTestRunner
@@ -172,16 +171,6 @@ class MenuTelemetryMiddlewareTest {
         store.dispatch(MenuAction.Navigate.Passwords)
 
         assertTelemetryRecorded(Events.browserMenuAction, item = "passwords")
-    }
-
-    @Test
-    fun `WHEN navigating to the save to collection sheet THEN record the share browser menu telemetry`() {
-        val store = createStore()
-        assertNull(Events.browserMenuAction.testGetValue())
-
-        store.dispatch(MenuAction.Navigate.SaveToCollection(hasCollection = true))
-
-        assertTelemetryRecorded(Events.browserMenuAction, item = "save_to_collection")
     }
 
     @Test
@@ -404,6 +393,38 @@ class MenuTelemetryMiddlewareTest {
     }
 
     @Test
+    fun `WHEN customize menu banner shown action is dispatched THEN record the banner shown telemetry`() {
+        val store = createStore()
+        assertNull(CustomizeMenu.bannerShown.testGetValue())
+
+        store.dispatch(MenuAction.CustomizeMenuBannerShown)
+
+        assertTelemetryRecorded(CustomizeMenu.bannerShown)
+    }
+
+    @Test
+    fun `WHEN customize menu banner action is dispatched THEN record the customize menu launched telemetry`() {
+        val store = createStore()
+        assertNull(CustomizeMenu.launched.testGetValue())
+
+        store.dispatch(MenuAction.CustomizeMenuBannerClicked)
+
+        val snapshot = CustomizeMenu.launched.testGetValue()!!
+        assertEquals(1, snapshot.size)
+        assertEquals("menu_banner", snapshot.single().extra?.getValue("source"))
+    }
+
+    @Test
+    fun `WHEN customize menu banner dismiss action is dispatched THEN record the banner dismissed telemetry`() {
+        val store = createStore()
+        assertNull(CustomizeMenu.bannerDismissed.testGetValue())
+
+        store.dispatch(MenuAction.CustomizeMenuBannerDismissed)
+
+        assertTelemetryRecorded(CustomizeMenu.bannerDismissed)
+    }
+
+    @Test
     fun `WHEN customize reader view action is dispatched THEN record the reader mode appearance telemetry`() {
         val store = createStore()
         assertNull(ReaderMode.appearance.testGetValue())
@@ -534,6 +555,26 @@ class MenuTelemetryMiddlewareTest {
         assertTelemetryRecorded(Events.browserMenuAction, item = "add_to_group")
     }
 
+    @Test
+    fun `WHEN navigating to open a new tab THEN record the new tab browser menu telemetry`() {
+        val store = createStore()
+        assertNull(Events.browserMenuAction.testGetValue())
+
+        store.dispatch(MenuAction.Navigate.NewTab)
+
+        assertTelemetryRecorded(Events.browserMenuAction, item = "new_tab")
+    }
+
+    @Test
+    fun `WHEN navigating to open a new private tab THEN record the new private tab browser menu telemetry`() {
+        val store = createStore()
+        assertNull(Events.browserMenuAction.testGetValue())
+
+        store.dispatch(MenuAction.Navigate.NewPrivateTab)
+
+        assertTelemetryRecorded(Events.browserMenuAction, item = "new_private_tab")
+    }
+
     private fun assertTelemetryRecorded(
         event: EventMetricType<Events.BrowserMenuActionExtra>,
         item: String,
@@ -555,12 +596,9 @@ class MenuTelemetryMiddlewareTest {
         assertEquals(1, event.testGetValue()!!)
     }
 
-    private fun createStore(
-        menuState: MenuState = MenuState(),
-        accessPoint: MenuAccessPoint = MenuAccessPoint.Browser,
-    ) =
-        MenuStore(
-            initialState = menuState,
+    private fun createStore(accessPoint: MenuAccessPoint = MenuAccessPoint.Browser) =
+        CustomizableMenuStore(
+            initialState = CustomizableMenuState(emptyList()),
             middleware = listOf(MenuTelemetryMiddleware(accessPoint = accessPoint)),
         )
 }

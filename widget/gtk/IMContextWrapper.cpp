@@ -433,7 +433,6 @@ IMContextWrapper::IMContextWrapper(nsWindow* aOwnerWindow)
       mIsDeletingSurrounding(false),
       mLayoutChanged(false),
       mSetCursorPositionOnKeyEvent(true),
-      mPendingResettingIMContext(false),
       mRetrieveSurroundingSignalReceived(false),
       mMaybeInDeadKeySequence(false),
       mIsIMInAsyncKeyHandlingMode(false),
@@ -533,9 +532,7 @@ nsDependentCSubstring IMContextWrapper::GetIMName() const {
 }
 
 void IMContextWrapper::Init() {
-  MozContainer* container = mOwnerWindow->GetMozContainer();
-  MOZ_ASSERT(container, "container is null");
-  GdkWindow* gdkWindow = gtk_widget_get_window(GTK_WIDGET(container));
+  GdkWindow* gdkWindow = mOwnerWindow->GetGdkWindow();
 
   // Overwrite selection colors of the window before associating the window
   // with IM context since IME may look up selection colors via IM context
@@ -810,6 +807,7 @@ void IMContextWrapper::OnDestroyWindow(nsWindow* aWindow) {
   mLastFocusedWindow = nullptr;
   mInputContext.mIMEState.mEnabled = IMEEnabled::Disabled;
   mPendingKeyEvents.Clear();
+  mResettingIMContexts.Clear();
 
   MOZ_LOG(gIMELog, LogLevel::Debug,
           ("0x%p   OnDestroyWindow(), succeeded, Completely destroyed", this));
@@ -1317,25 +1315,61 @@ void IMContextWrapper::OnFocusChangeInGecko(bool aFocus) {
   }
 }
 
-void IMContextWrapper::ResetIME() {
-  MOZ_LOG_FMT(gIMELog, LogLevel::Info,
-              "{} ResetIME(), mCompositionState={}, mIMEFocusState={}",
-              static_cast<void*>(this), GetCompositionStateName(),
-              mIMEFocusState);
+void IMContextWrapper::MaybeResetIME(ResetIMEReason aReason) {
+  const RefPtr<GtkIMContext> activeContext = GetActiveContext();
 
-  GtkIMContext* activeContext = GetActiveContext();
-  if (MOZ_UNLIKELY(!activeContext)) {
+  MOZ_LOG_FMT(gIMELog, LogLevel::Info,
+              "{} MaybeResetIME(aReason={}), mCompositionState={}, "
+              "mIMEFocusState={}, activeContext={}",
+              static_cast<void*>(this), aReason, GetCompositionStateName(),
+              mIMEFocusState, static_cast<void*>(activeContext));
+
+  if (!activeContext) [[unlikely]] {
     MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   ResetIME(), FAILED, there are no context", this));
+            ("0x%p   MaybeResetIME(), FAILED, there are no context", this));
     return;
   }
+
+  const auto index = mResettingIMContexts.IndexOf(activeContext);
+  constexpr auto kNoIndex = decltype(mResettingIMContexts)::NoIndex;
+  if (index != kNoIndex) [[unlikely]] {
+    ResettingIMContextData& data = mResettingIMContexts[index];
+    // If we're already calling gtk_im_context_reset() for the context due to a
+    // selection change, we shouldn't call it again because we may end up
+    // calling it recursively forever.
+    if (aReason == ResetIMEReason::SelectionChange &&
+        data.Reason() == aReason) {
+      MOZ_LOG_FMT(
+          gIMELog, LogLevel::Info,
+          "{}   MaybeResetIME() give up to call gtk_im_context_reset({}) for "
+          "avoiding infinite recursive calls",
+          static_cast<void*>(this), static_cast<void*>(activeContext));
+      return;
+    }
+    data.MaybeSetNewReason(aReason);
+  } else {
+    mResettingIMContexts.AppendElement(
+        ResettingIMContextData(activeContext, aReason));
+  }
+  // Delete new item from mResettingIMContexts if and only if we added new
+  // one above.
+  const auto maybeRemoveResettingIMContexts =
+      MakeScopeExit([self = RefPtr{this}, activeContext, index]() {
+        if (index != kNoIndex) {
+          return;
+        }
+        const auto newIndex = self->mResettingIMContexts.IndexOf(activeContext);
+        if (newIndex != kNoIndex) {
+          self->mResettingIMContexts.RemoveElementAt(newIndex);
+        }
+      });
 
   RefPtr<IMContextWrapper> kungFuDeathGrip(this);
   RefPtr<nsWindow> lastFocusedWindow(mLastFocusedWindow);
 
-  mPendingResettingIMContext = false;
+  mResetIMContextAfterCompositionEnd = false;
   MOZ_LOG_FMT(gIMELog, LogLevel::Info,
-              "{}   ResetIME() calling gtk_im_context_reset()...",
+              "{}   MaybeResetIME() calling gtk_im_context_reset()...",
               static_cast<void*>(this));
   gtk_im_context_reset(activeContext);
 
@@ -1345,8 +1379,8 @@ void IMContextWrapper::ResetIME() {
       NS_WARN_IF(lastFocusedWindow != mLastFocusedWindow) ||
       lastFocusedWindow->Destroyed()) {
     MOZ_LOG_FMT(gIMELog, LogLevel::Info,
-                "{}   ResetIME() called gtk_im_context_reset() and focused "
-                "window is changed, "
+                "{}   MaybeResetIME() called gtk_im_context_reset() and "
+                "focused window is changed, "
                 "activeContext={}, mCompositionState={}, mIMEFocusState={}",
                 static_cast<void*>(this), static_cast<void*>(activeContext),
                 GetCompositionStateName(), mIMEFocusState);
@@ -1357,7 +1391,7 @@ void IMContextWrapper::ResetIME() {
   GetCompositionString(activeContext, compositionString);
 
   MOZ_LOG_FMT(gIMELog, LogLevel::Info,
-              "{}   ResetIME() called gtk_im_context_reset(), "
+              "{}   MaybeResetIME() called gtk_im_context_reset(), "
               "activeContext={}, mCompositionState={}, compositionString={}, "
               "mIMEFocusState={}",
               static_cast<void*>(this), static_cast<void*>(activeContext),
@@ -1402,10 +1436,10 @@ nsresult IMContextWrapper::EndIMEComposition(nsWindow* aCaller) {
   // the request even if native IME will cause unexpected commit string.
   // So, we don't need to emulate commit or cancel composition with
   // proper composition events.
-  // XXX ResetIME() might not enough for finishing compositoin on some
-  //     environments.  We should emulate focus change too because some IMEs
-  //     may commit or cancel composition at blur.
-  ResetIME();
+  // XXX ReMaybeResetIMEsetIME() might not enough for finishing composition on
+  //     some environments.  We should emulate focus change too because some
+  //     IMEs may commit or cancel composition at blur.
+  MaybeResetIME(ResetIMEReason::Request);
 
   return NS_OK;
 }
@@ -1794,7 +1828,7 @@ void IMContextWrapper::OnSelectionChange(
       IsComposing() && !selectionChangeData.mOccurredDuringComposition &&
       !selectionChangeData.mCausedByComposition;
   if (occurredBeforeComposition) {
-    mPendingResettingIMContext = true;
+    mResetIMContextAfterCompositionEnd = true;
   }
 
   // When the selection change is caused by dispatching composition event,
@@ -1823,7 +1857,7 @@ void IMContextWrapper::OnSelectionChange(
     // have any content cache, so, it must not need the notification of
     // selection change.
     if (IsComposing() || retrievedSurroundingSignalReceived) {
-      ResetIME();
+      MaybeResetIME(ResetIMEReason::SelectionChange);
     }
   }
 
@@ -1934,8 +1968,8 @@ void IMContextWrapper::OnEndCompositionNative(GtkIMContext* aContext) {
     }
   }
 
-  if (mPendingResettingIMContext) {
-    ResetIME();
+  if (mResetIMContextAfterCompositionEnd) {
+    MaybeResetIME(ResetIMEReason::SelectionChange);
   }
 }
 
@@ -2442,9 +2476,9 @@ bool IMContextWrapper::MaybeDispatchKeyEventAsProcessedByIME(
              this));
     if (mComposingContext == oldComposingContext) {
       // Only when the context is still composing, we should call
-      // ResetIME() here.  Otherwise, it should've already been
+      // MaybeResetIME() here.  Otherwise, it should've already been
       // cleaned up.
-      ResetIME();
+      MaybeResetIME(ResetIMEReason::FocusChange);
     }
     return false;
   }
@@ -3187,85 +3221,90 @@ bool IMContextWrapper::SetTextRange(PangoAttrIterator* aPangoAttrIter,
 }
 
 void IMContextWrapper::SetCursorPosition(GtkIMContext* aContext) {
-  MOZ_LOG(
-      gIMELog, LogLevel::Info,
-      ("0x%p SetCursorPosition(aContext=0x%p), "
-       "mCompositionTargetRange={ mOffset=%u, mLength=%u }, "
-       "mContentSelection=%s",
-       this, aContext, mCompositionTargetRange.mOffset,
-       mCompositionTargetRange.mLength, ToString(mContentSelection).c_str()));
+  MOZ_LOG_FMT(gIMELog, LogLevel::Info,
+              "{} SetCursorPosition(aContext={}), "
+              "mCompositionTargetRange={}, mContentSelection={}",
+              static_cast<void*>(this), static_cast<void*>(aContext),
+              mCompositionTargetRange, mContentSelection);
 
   bool useCaret = false;
-  if (!mCompositionTargetRange.IsValid()) {
-    if (mContentSelection.isNothing()) {
-      MOZ_LOG(gIMELog, LogLevel::Error,
-              ("0x%p   SetCursorPosition(), FAILED, "
-               "mCompositionTargetRange and mContentSelection are invalid",
-               this));
+  if (!mCompositionTargetRange.IsValid()) [[unlikely]] {
+    if (mContentSelection.isNothing()) [[unlikely]] {
+      MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                  "{}   SetCursorPosition(), FAILED, "
+                  "mCompositionTargetRange and mContentSelection are invalid",
+                  static_cast<void*>(this));
       return;
     }
-    if (!mContentSelection->HasRange()) {
-      MOZ_LOG(gIMELog, LogLevel::Warning,
-              ("0x%p   SetCursorPosition(), FAILED, "
-               "mCompositionTargetRange is invalid and there is no selection",
-               this));
+    if (!mContentSelection->HasRange()) [[unlikely]] {
+      MOZ_LOG_FMT(
+          gIMELog, LogLevel::Warning,
+          "{}   SetCursorPosition(), FAILED, "
+          "mCompositionTargetRange is invalid and there is no selection",
+          static_cast<void*>(this));
       return;
     }
     useCaret = true;
   }
 
-  if (!mLastFocusedWindow) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   SetCursorPosition(), FAILED, due to no focused "
-             "window",
-             this));
+  const RefPtr<TextEventDispatcher> dispatcher = GetTextEventDispatcher();
+  if (!dispatcher) [[unlikely]] {
+    MOZ_LOG_FMT(
+        gIMELog, LogLevel::Error,
+        "{}   SetCursorPosition(), FAILED, due to no text event dispatcher",
+        static_cast<void*>(this));
     return;
   }
 
-  if (MOZ_UNLIKELY(!aContext)) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   SetCursorPosition(), FAILED, due to no context", this));
+  if (!aContext) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   SetCursorPosition(), FAILED, due to no context",
+                static_cast<void*>(this));
     return;
   }
 
-  WidgetQueryContentEvent queryCaretOrTextRectEvent(
-      true, useCaret ? eQueryCaretRect : eQueryTextRect, mLastFocusedWindow);
-  if (useCaret) {
-    queryCaretOrTextRectEvent.InitForQueryCaretRect(
-        mContentSelection->OffsetAndDataRef().StartOffset());
-  } else {
+  const Maybe<QueryContentResult> queryCaretOrTextRectResult =
+      [&]() -> Maybe<QueryContentResult> {
+    if (useCaret) {
+      return dispatcher->QueryCaretRect(
+          mContentSelection->OffsetAndDataRef().StartOffset());
+    }
     if (mContentSelection->WritingModeRef().IsVertical()) {
       // For preventing the candidate window to overlap the target
       // clause, we should set fake (typically, very tall) caret rect.
-      uint32_t length =
+      const uint32_t length =
           mCompositionTargetRange.mLength ? mCompositionTargetRange.mLength : 1;
-      queryCaretOrTextRectEvent.InitForQueryTextRect(
-          mCompositionTargetRange.mOffset, length);
-    } else {
-      queryCaretOrTextRectEvent.InitForQueryTextRect(
-          mCompositionTargetRange.mOffset, 1);
+      return dispatcher->QueryTextRect(mCompositionTargetRange.mOffset, length);
     }
-  }
-  mLastFocusedWindow->DispatchEvent(&queryCaretOrTextRectEvent);
-  if (queryCaretOrTextRectEvent.Failed()) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   SetCursorPosition(), FAILED, %s was failed", this,
-             useCaret ? "eQueryCaretRect" : "eQueryTextRect"));
+    return dispatcher->QueryTextRect(mCompositionTargetRange.mOffset, 1);
+  }();
+  if (queryCaretOrTextRectResult.isNothing()) [[unlikely]] {
+    MOZ_LOG_FMT(
+        gIMELog, LogLevel::Error,
+        "{}   SetCursorPosition(), FAILED, TextEventDispatcher::{}() failed",
+        static_cast<void*>(this),
+        useCaret ? "QueryCaretRect" : "QueryTextRect");
     return;
   }
 
-  nsWindow* rootWindow =
+  if (!mLastFocusedWindow) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   SetCursorPosition(), FAILED, due to lost focused window",
+                static_cast<void*>(this));
+    return;
+  }
+
+  nsWindow* const rootWindow =
       nsWindow::FromWidget(mLastFocusedWindow->GetTopLevelWidget());
 
   // Get the position of the rootWindow in screen.
-  LayoutDeviceIntPoint root = rootWindow->WidgetToScreenOffset();
+  const LayoutDeviceIntPoint root = rootWindow->WidgetToScreenOffset();
 
   // Get the position of IM context owner window in screen.
-  LayoutDeviceIntPoint owner = mOwnerWindow->WidgetToScreenOffset();
+  const LayoutDeviceIntPoint owner = mOwnerWindow->WidgetToScreenOffset();
 
   // Compute the caret position in the IM owner window.
-  LayoutDeviceIntRect rect =
-      queryCaretOrTextRectEvent.mReply->mRect + root - owner;
+  LayoutDeviceIntRect rect = queryCaretOrTextRectResult->mRect + root - owner;
   rect.width = 0;
   rootWindow->SetTextInputArea(rect);
 
@@ -3280,15 +3319,16 @@ void IMContextWrapper::SetCursorPosition(GtkIMContext* aContext) {
 
 nsresult IMContextWrapper::GetCurrentParagraph(nsAString& aText,
                                                uint32_t& aCursorPos) {
-  MOZ_LOG(gIMELog, LogLevel::Info,
-          ("0x%p GetCurrentParagraph(), mCompositionState=%s", this,
-           GetCompositionStateName()));
+  MOZ_LOG_FMT(gIMELog, LogLevel::Info,
+              "{} GetCurrentParagraph(), mCompositionState={}",
+              static_cast<void*>(this), GetCompositionStateName());
 
-  if (!mLastFocusedWindow) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   GetCurrentParagraph(), FAILED, there are no "
-             "focused window in this module",
-             this));
+  const RefPtr<TextEventDispatcher> dispatcher = GetTextEventDispatcher();
+  if (!dispatcher) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   GetCurrentParagraph(), FAILED, there are no text "
+                "event dispatcher or no focused window",
+                static_cast<void*>(this));
     return NS_ERROR_NULL_POINTER;
   }
 
@@ -3300,10 +3340,10 @@ nsresult IMContextWrapper::GetCurrentParagraph(nsAString& aText,
   if (!EditorHasCompositionString()) {
     // Query cursor position & selection
     if (NS_WARN_IF(!EnsureToCacheContentSelection())) {
-      MOZ_LOG(gIMELog, LogLevel::Error,
-              ("0x%p   GetCurrentParagraph(), FAILED, due to no "
-               "valid selection information",
-               this));
+      MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                  "{}   GetCurrentParagraph(), FAILED, due to no "
+                  "valid selection information",
+                  static_cast<void*>(this));
       return NS_ERROR_FAILURE;
     }
 
@@ -3317,43 +3357,46 @@ nsresult IMContextWrapper::GetCurrentParagraph(nsAString& aText,
     }
   }
 
-  MOZ_LOG(gIMELog, LogLevel::Debug,
-          ("0x%p   GetCurrentParagraph(), selOffset=%u, selLength=%u", this,
-           selOffset, selLength));
+  MOZ_LOG_FMT(gIMELog, LogLevel::Debug,
+              "{}   GetCurrentParagraph(), selOffset={}, selLength={}",
+              static_cast<void*>(this), selOffset, selLength);
 
   // XXX nsString::Find and nsString::RFind take int32_t for offset, so,
   //     we cannot support this request when the current offset is larger
   //     than INT32_MAX.
   if (selOffset > INT32_MAX || selLength > INT32_MAX ||
-      selOffset + selLength > INT32_MAX) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   GetCurrentParagraph(), FAILED, The selection is "
-             "out of range",
-             this));
+      selOffset + selLength > INT32_MAX) [[unlikely]] {
+    MOZ_LOG_FMT(
+        gIMELog, LogLevel::Error,
+        "{}   GetCurrentParagraph(), FAILED, The selection is out of range",
+        static_cast<void*>(this));
     return NS_ERROR_FAILURE;
   }
 
   // Get all text contents of the focused editor
-  WidgetQueryContentEvent queryTextContentEvent(true, eQueryTextContent,
-                                                mLastFocusedWindow);
-  queryTextContentEvent.InitForQueryTextContent(0, UINT32_MAX);
-  mLastFocusedWindow->DispatchEvent(&queryTextContentEvent);
-  if (NS_WARN_IF(queryTextContentEvent.Failed())) {
+  const Maybe<QueryContentResult> queryTextContentResult =
+      dispatcher->QueryTextContent(0, UINT32_MAX);
+  if (NS_WARN_IF(queryTextContentResult.isNothing())) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   GetCurrentParagraph(), FAILED, due to "
+                "TextEventDispatcher::QueryTextContent() failed",
+                static_cast<void*>(this));
     return NS_ERROR_FAILURE;
   }
 
-  if (selOffset + selLength > queryTextContentEvent.mReply->DataLength()) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   GetCurrentParagraph(), FAILED, The selection is "
-             "invalid, queryTextContentEvent={ mReply=%s }",
-             this, ToString(queryTextContentEvent.mReply).c_str()));
+  if (selOffset + selLength > queryTextContentResult->DataLength())
+      [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   GetCurrentParagraph(), FAILED, The selection is "
+                "invalid, queryTextContentResult={}",
+                static_cast<void*>(this), queryTextContentResult);
     return NS_ERROR_FAILURE;
   }
 
   // Remove composing string and restore the selected string because
   // GtkEntry doesn't remove selected string until committing, however,
   // our editor does it.  We should emulate the behavior for IME.
-  nsAutoString textContent(queryTextContentEvent.mReply->DataRef());
+  nsAutoString textContent(queryTextContentResult->DataRef());
   if (EditorHasCompositionString() &&
       mDispatchedCompositionString != mSelectedStringRemovedByComposition) {
     textContent.Replace(mCompositionStart,
@@ -3373,33 +3416,35 @@ nsresult IMContextWrapper::GetCurrentParagraph(nsAString& aText,
   aText = nsDependentSubstring(textContent, parStart, parEnd - parStart);
   aCursorPos = selOffset - uint32_t(parStart);
 
-  MOZ_LOG(
-      gIMELog, LogLevel::Debug,
-      ("0x%p   GetCurrentParagraph(), succeeded, aText=%s, "
-       "aText.Length()=%zu, aCursorPos=%u",
-       this, NS_ConvertUTF16toUTF8(aText).get(), aText.Length(), aCursorPos));
+  MOZ_LOG_FMT(gIMELog, LogLevel::Debug,
+              "{}   GetCurrentParagraph(), succeeded, aText=\"{}\", "
+              "aText.Length()={}, aCursorPos={}",
+              static_cast<void*>(this), NS_ConvertUTF16toUTF8(aText),
+              aText.Length(), aCursorPos);
 
   return NS_OK;
 }
 
 nsresult IMContextWrapper::DeleteText(GtkIMContext* aContext, int32_t aOffset,
                                       uint32_t aNChars) {
-  MOZ_LOG(gIMELog, LogLevel::Info,
-          ("0x%p DeleteText(aContext=0x%p, aOffset=%d, aNChars=%u), "
-           "mCompositionState=%s",
-           this, aContext, aOffset, aNChars, GetCompositionStateName()));
+  MOZ_LOG_FMT(gIMELog, LogLevel::Info,
+              "{} DeleteText(aContext={}, aOffset={}, aNChars={}), "
+              "mCompositionState={}",
+              static_cast<void*>(this), static_cast<void*>(aContext), aOffset,
+              aNChars, GetCompositionStateName());
 
-  if (!mLastFocusedWindow) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   DeleteText(), FAILED, there are no focused window "
-             "in this module",
-             this));
+  const RefPtr<TextEventDispatcher> dispatcher = GetTextEventDispatcher();
+  if (!dispatcher) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   DeleteText(), FAILED, there is no text event dispatcher",
+                static_cast<void*>(this));
     return NS_ERROR_NULL_POINTER;
   }
 
-  if (!aNChars) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   DeleteText(), FAILED, aNChars must not be zero", this));
+  if (!aNChars) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   DeleteText(), FAILED, aNChars must not be zero",
+                static_cast<void*>(this));
     return NS_ERROR_INVALID_ARG;
   }
 
@@ -3411,66 +3456,71 @@ nsresult IMContextWrapper::DeleteText(GtkIMContext* aContext, int32_t aOffset,
   bool editorHadCompositionString = EditorHasCompositionString();
   if (wasComposing) {
     selOffset = mCompositionStart;
-    if (!DispatchCompositionCommitEvent(aContext,
-                                        &mSelectedStringRemovedByComposition)) {
-      MOZ_LOG(gIMELog, LogLevel::Error,
-              ("0x%p   DeleteText(), FAILED, quitting from DeletText", this));
+    if (!DispatchCompositionCommitEvent(
+            aContext, &mSelectedStringRemovedByComposition)) [[unlikely]] {
+      MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                  "{}   DeleteText(), FAILED, quitting from DeletText",
+                  static_cast<void*>(this));
       return NS_ERROR_FAILURE;
     }
   } else {
-    if (NS_WARN_IF(!EnsureToCacheContentSelection())) {
-      MOZ_LOG(gIMELog, LogLevel::Error,
-              ("0x%p   DeleteText(), FAILED, due to no valid selection "
-               "information",
-               this));
+    if (NS_WARN_IF(!EnsureToCacheContentSelection())) [[unlikely]] {
+      MOZ_LOG_FMT(
+          gIMELog, LogLevel::Error,
+          "{}   DeleteText(), FAILED, due to no valid selection information",
+          static_cast<void*>(this));
       return NS_ERROR_FAILURE;
     }
-    if (!mContentSelection->HasRange()) {
-      MOZ_LOG(gIMELog, LogLevel::Debug,
-              ("0x%p   DeleteText(), does nothing, due to no selection range",
-               this));
+    if (!mContentSelection->HasRange()) [[unlikely]] {
+      MOZ_LOG_FMT(gIMELog, LogLevel::Debug,
+                  "{}   DeleteText(), does nothing, due to no selection range",
+                  static_cast<void*>(this));
       return NS_OK;
     }
     selOffset = mContentSelection->OffsetAndDataRef().StartOffset();
   }
 
   // Get all text contents of the focused editor
-  WidgetQueryContentEvent queryTextContentEvent(true, eQueryTextContent,
-                                                mLastFocusedWindow);
-  queryTextContentEvent.InitForQueryTextContent(0, UINT32_MAX);
-  mLastFocusedWindow->DispatchEvent(&queryTextContentEvent);
-  if (NS_WARN_IF(queryTextContentEvent.Failed())) {
+  const Maybe<QueryContentResult> queryTextContentResult =
+      dispatcher->QueryTextContent(0, UINT32_MAX);
+  if (NS_WARN_IF(queryTextContentResult.isNothing())) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   DeleteText(), FAILED, due to "
+                "TextEventDispatcher::QueryTextContent() failed",
+                static_cast<void*>(this));
     return NS_ERROR_FAILURE;
   }
-  if (queryTextContentEvent.mReply->IsDataEmpty()) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   DeleteText(), FAILED, there is no contents", this));
+  if (queryTextContentResult->IsDataEmpty()) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   DeleteText(), FAILED, there is no contents",
+                static_cast<void*>(this));
     return NS_ERROR_FAILURE;
   }
 
-  NS_ConvertUTF16toUTF8 utf8Str(nsDependentSubstring(
-      queryTextContentEvent.mReply->DataRef(), 0, selOffset));
+  NS_ConvertUTF16toUTF8 utf8Str(
+      nsDependentSubstring(queryTextContentResult->DataRef(), 0, selOffset));
   glong offsetInUTF8Characters =
       g_utf8_strlen(utf8Str.get(), utf8Str.Length()) + aOffset;
-  if (offsetInUTF8Characters < 0) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   DeleteText(), FAILED, aOffset is too small for "
-             "current cursor pos (computed offset: %ld)",
-             this, offsetInUTF8Characters));
+  if (offsetInUTF8Characters < 0) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   DeleteText(), FAILED, aOffset is too small for current "
+                "cursor pos (computed offset: {})",
+                static_cast<void*>(this), offsetInUTF8Characters);
     return NS_ERROR_FAILURE;
   }
 
   AppendUTF16toUTF8(
-      nsDependentSubstring(queryTextContentEvent.mReply->DataRef(), selOffset),
+      nsDependentSubstring(queryTextContentResult->DataRef(), selOffset),
       utf8Str);
   glong countOfCharactersInUTF8 =
       g_utf8_strlen(utf8Str.get(), utf8Str.Length());
   glong endInUTF8Characters = offsetInUTF8Characters + aNChars;
-  if (countOfCharactersInUTF8 < endInUTF8Characters) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   DeleteText(), FAILED, aNChars is too large for "
-             "current contents (content length: %ld, computed end offset: %ld)",
-             this, countOfCharactersInUTF8, endInUTF8Characters));
+  if (countOfCharactersInUTF8 < endInUTF8Characters) [[unlikely]] {
+    MOZ_LOG_FMT(
+        gIMELog, LogLevel::Error,
+        "{}   DeleteText(), FAILED, aNChars is too large for "
+        "current contents (content length: {}, computed end offset: {})",
+        static_cast<void*>(this), countOfCharactersInUTF8, endInUTF8Characters);
     return NS_ERROR_FAILURE;
   }
 
@@ -3480,10 +3530,6 @@ nsresult IMContextWrapper::DeleteText(GtkIMContext* aContext, int32_t aOffset,
       g_utf8_offset_to_pointer(utf8Str.get(), endInUTF8Characters);
 
   // Set selection to delete
-  const RefPtr<TextEventDispatcher> dispatcher = GetTextEventDispatcher();
-  if (NS_WARN_IF(!dispatcher)) {
-    return NS_ERROR_FAILURE;
-  }
   nsDependentCSubstring utf8StrBeforeOffset(utf8Str, 0,
                                             charAtOffset - utf8Str.get());
   const uint32_t offset = NS_ConvertUTF8toUTF16(utf8StrBeforeOffset).Length();
@@ -3496,21 +3542,22 @@ nsresult IMContextWrapper::DeleteText(GtkIMContext* aContext, int32_t aOffset,
       offset, length, ExpandToClusterBoundary::No);
 
   if (!setSelectionSucceeded || lastFocusedWindow != mLastFocusedWindow ||
-      lastFocusedWindow->Destroyed()) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   DeleteText(), FAILED, setting selection caused "
-             "focus change or window destroyed",
-             this));
+      lastFocusedWindow->Destroyed()) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   DeleteText(), FAILED, restoring selection caused focus "
+                "change or window destroyed",
+                static_cast<void*>(this));
     return NS_ERROR_FAILURE;
   }
 
   // If this deleting text caused by a key press, we need to dispatch
   // eKeyDown or eKeyUp before dispatching eContentCommandDelete event.
-  if (!MaybeDispatchKeyEventAsProcessedByIME(eContentCommandDelete)) {
-    MOZ_LOG(gIMELog, LogLevel::Warning,
-            ("0x%p   DeleteText(), Warning, "
-             "MaybeDispatchKeyEventAsProcessedByIME() returned false",
-             this));
+  if (!MaybeDispatchKeyEventAsProcessedByIME(eContentCommandDelete))
+      [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Warning,
+                "{}   DeleteText(), Warning, "
+                "MaybeDispatchKeyEventAsProcessedByIME() returned false",
+                static_cast<void*>(this));
     return NS_ERROR_FAILURE;
   }
 
@@ -3519,11 +3566,11 @@ nsresult IMContextWrapper::DeleteText(GtkIMContext* aContext, int32_t aOffset,
       dispatcher->DispatchContentCommandEvent(eContentCommandDelete);
 
   if (deleteCommandResult.isErr() || lastFocusedWindow != mLastFocusedWindow ||
-      lastFocusedWindow->Destroyed()) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p   DeleteText(), FAILED, deleting the selection caused "
-             "focus change or window destroyed",
-             this));
+      lastFocusedWindow->Destroyed()) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   DeleteText(), FAILED, deleting the selection caused "
+                "focus change or window destroyed",
+                static_cast<void*>(this));
     return NS_ERROR_FAILURE;
   }
 
@@ -3532,10 +3579,10 @@ nsresult IMContextWrapper::DeleteText(GtkIMContext* aContext, int32_t aOffset,
   }
 
   // Restore the composition at new caret position.
-  if (!DispatchCompositionStart(aContext)) {
-    MOZ_LOG(
-        gIMELog, LogLevel::Error,
-        ("0x%p   DeleteText(), FAILED, resterting composition start", this));
+  if (!DispatchCompositionStart(aContext)) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   DeleteText(), FAILED, resterting composition start",
+                static_cast<void*>(this));
     return NS_ERROR_FAILURE;
   }
 
@@ -3545,10 +3592,11 @@ nsresult IMContextWrapper::DeleteText(GtkIMContext* aContext, int32_t aOffset,
 
   nsAutoString compositionString;
   GetCompositionString(aContext, compositionString);
-  if (!DispatchCompositionChangeEvent(aContext, compositionString)) {
-    MOZ_LOG(
-        gIMELog, LogLevel::Error,
-        ("0x%p   DeleteText(), FAILED, restoring composition string", this));
+  if (!DispatchCompositionChangeEvent(aContext, compositionString))
+      [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{}   DeleteText(), FAILED, restoring composition string",
+                static_cast<void*>(this));
     return NS_ERROR_FAILURE;
   }
 
@@ -3568,39 +3616,47 @@ bool IMContextWrapper::EnsureToCacheContentSelection(
     return true;
   }
 
-  RefPtr<nsWindow> dispatcherWindow =
+  const RefPtr<nsWindow> dispatcherWindow =
       mLastFocusedWindow ? mLastFocusedWindow : mOwnerWindow;
-  if (NS_WARN_IF(!dispatcherWindow)) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p EnsureToCacheContentSelection(), FAILED, due to "
-             "no focused window",
-             this));
+  if (NS_WARN_IF(!dispatcherWindow)) [[unlikely]] {
+    MOZ_LOG_FMT(
+        gIMELog, LogLevel::Error,
+        "{} EnsureToCacheContentSelection(), FAILED, due to no focused window",
+        static_cast<void*>(this));
+    return false;
+  }
+  const RefPtr<TextEventDispatcher> dispatcher =
+      dispatcherWindow->GetTextEventDispatcher();
+  if (NS_WARN_IF(!dispatcher)) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{} EnsureToCacheContentSelection(), FAILED, due to no text "
+                "event dispatcher",
+                static_cast<void*>(this));
     return false;
   }
 
-  WidgetQueryContentEvent querySelectedTextEvent(true, eQuerySelectedText,
-                                                 dispatcherWindow);
-  dispatcherWindow->DispatchEvent(&querySelectedTextEvent);
-  if (NS_WARN_IF(querySelectedTextEvent.Failed())) {
-    MOZ_LOG(gIMELog, LogLevel::Error,
-            ("0x%p EnsureToCacheContentSelection(), FAILED, due to "
-             "failure of query selection event",
-             this));
+  const Maybe<QueryContentResult> querySelectionResult =
+      dispatcher->QueryNormalSelection();
+  if (NS_WARN_IF(querySelectionResult.isNothing())) [[unlikely]] {
+    MOZ_LOG_FMT(gIMELog, LogLevel::Error,
+                "{} EnsureToCacheContentSelection(), FAILED, due to failure of "
+                "query selection event",
+                static_cast<void*>(this));
     return false;
   }
 
-  mContentSelection = Some(ContentSelection(querySelectedTextEvent));
+  mContentSelection = Some(ContentSelection(*querySelectionResult));
   if (mContentSelection->HasRange()) {
     if (!mContentSelection->OffsetAndDataRef().IsDataEmpty() &&
         aSelectedString) {
-      aSelectedString->Assign(querySelectedTextEvent.mReply->DataRef());
+      aSelectedString->Assign(querySelectionResult->DataRef());
     }
   }
 
-  MOZ_LOG(
+  MOZ_LOG_FMT(
       gIMELog, LogLevel::Debug,
-      ("0x%p EnsureToCacheContentSelection(), Succeeded, mContentSelection=%s",
-       this, ToString(mContentSelection).c_str()));
+      "{} EnsureToCacheContentSelection(), Succeeded, mContentSelection={}",
+      static_cast<void*>(this), mContentSelection);
   return true;
 }
 

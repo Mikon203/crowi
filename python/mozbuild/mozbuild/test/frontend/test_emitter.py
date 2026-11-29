@@ -29,6 +29,7 @@ from mozbuild.frontend.data import (
     LocalInclude,
     LocalizedFiles,
     LocalizedPreprocessedFiles,
+    MacOSBundle,
     MozSrcFiles,
     PerSourceFlag,
     Program,
@@ -209,6 +210,56 @@ class TestEmitterBasic(unittest.TestCase):
         self.maxDiff = None
         self.assertEqual(wanted, variables)
         self.maxDiff = maxDiff
+
+    def test_winconsole(self):
+        substs = {
+            "TARGET_OS": "WINNT",
+            "WIN32_CONSOLE_EXE_LDFLAGS": ["-mconsole"],
+            "WIN32_GUI_EXE_LDFLAGS": ["-mwindows"],
+        }
+        for fixture, wanted, defines in (
+            ("winconsole-true", ["-mconsole"], {"MOZ_WINCONSOLE": True}),
+            ("winconsole-false", ["-ENTRY:wmainCRTStartup", "-mwindows"], {}),
+            ("winconsole-default", ["-mconsole"], {}),
+        ):
+            objs = self.read_topsrcdir(self.reader(fixture, extra_substs=substs))
+            passthru = [o for o in objs if isinstance(o, VariablePassthru)]
+            self.assertEqual(len(passthru), 1)
+            self.assertEqual(passthru[0].variables, {"WIN32_EXE_LDFLAGS": wanted})
+            self.assertEqual(
+                [dict(o.defines) for o in objs if isinstance(o, Defines)],
+                [defines] if defines else [],
+            )
+        substs["TARGET_OS"] = "Linux"
+        objs = self.read_topsrcdir(self.reader("winconsole-true", extra_substs=substs))
+        self.assertEqual(objs, [])
+
+    def test_win32_wide_entry(self):
+        mingw = {
+            "CC_TYPE": "clang",
+            "TARGET_OS": "WINNT",
+            "WIN32_CONSOLE_EXE_LDFLAGS": ["-mconsole"],
+            "WIN32_GUI_EXE_LDFLAGS": ["-mwindows"],
+        }
+        for fixture, wanted in (
+            ("win32-wide-entry", ["-municode", "-mconsole"]),
+            ("win32-wide-entry-gui", ["-municode", "-mwindows"]),
+        ):
+            objs = self.read_topsrcdir(self.reader(fixture, extra_substs=mingw))
+            self.assertEqual(len(objs), 1)
+            self.assertIsInstance(objs[0], VariablePassthru)
+            self.assertEqual(objs[0].variables, {"WIN32_EXE_LDFLAGS": wanted})
+
+        reader = self.reader(
+            "win32-wide-entry", extra_substs={"CC_TYPE": "clang", "TARGET_OS": "Linux"}
+        )
+        self.assertEqual(self.read_topsrcdir(reader), [])
+
+        reader = self.reader(
+            "win32-wide-entry",
+            extra_substs={"CC_TYPE": "clang-cl", "TARGET_OS": "WINNT"},
+        )
+        self.assertEqual(self.read_topsrcdir(reader), [])
 
     def test_compile_flags(self):
         reader = self.reader(
@@ -964,6 +1015,42 @@ class TestEmitterBasic(unittest.TestCase):
             ],
         )
 
+    def test_simple_programs_profile_generate(self):
+        def emitted(**substs):
+            reader = self.reader(
+                "simple-programs-profile-generate", extra_substs=substs
+            )
+            objs = self.read_topsrcdir(reader)
+            (harness_files,) = [o for o in objs if isinstance(o, TestHarnessFiles)]
+            installed = [
+                f.target_basename
+                for _, files in harness_files.files.walk()
+                for f in files
+            ]
+            return [type(o) for o in objs], installed
+
+        self.assertEqual(
+            emitted(),
+            (
+                [
+                    Sources,
+                    TestHarnessFiles,
+                    MacOSBundle,
+                    ComputedFlags,
+                    ComputedFlags,
+                    SimpleProgram,
+                ],
+                ["simple.prog", "other.py"],
+            ),
+        )
+        self.assertEqual(
+            emitted(MOZ_PROFILE_GENERATE="1"),
+            (
+                [Sources, TestHarnessFiles, ComputedFlags, ComputedFlags],
+                ["other.py"],
+            ),
+        )
+
     def test_program_paths(self):
         """Various moz.build settings that change the destination of PROGRAM should be
         accurately reflected in Program.output_path."""
@@ -1576,6 +1663,24 @@ class TestEmitterBasic(unittest.TestCase):
         deps = libs[0].extra_link_deps
         self.assertEqual([str(d) for d in deps], ["!generated.rsp"])
         self.assertIsInstance(deps[0], ObjDirPath)
+
+    def test_compiler_plugin_no_library(self):
+        reader = self.reader("compiler-plugin-no-library")
+        with self.assertRaisesRegex(
+            SandboxValidationError,
+            "IS_COMPILER_PLUGIN is set but no host shared library",
+        ):
+            self.read_topsrcdir(reader)
+
+    def test_extra_link_deps_symbols_file(self):
+        reader = self.reader("extra-link-deps-symbols-file")
+        objs = self.read_topsrcdir(reader)
+        libs = [o for o in objs if isinstance(o, SharedLibrary)]
+        self.assertEqual(len(libs), 1)
+        self.assertEqual(
+            [str(d) for d in libs[0].extra_link_deps],
+            ["!foo.symbols", "!generated.rsp"],
+        )
 
     def test_extra_link_deps_no_linkable(self):
         """Test that EXTRA_LINK_DEPS without a linkable is an error."""
@@ -2223,6 +2328,7 @@ class TestEmitterBasic(unittest.TestCase):
         # This looks weird but MockConfig sets DLL_{PREFIX,SUFFIX} and
         # the reader method in this class sets OS_TARGET=WINNT.
         self.assertEqual(shlib.symbols_file, "libfoo.so.def")
+        self.assertEqual([str(d) for d in shlib.extra_link_deps], ["!libfoo.so.def"])
 
     def test_symbols_file_objdir(self):
         """Test that a SYMBOLS_FILE in the objdir works"""
@@ -2236,6 +2342,8 @@ class TestEmitterBasic(unittest.TestCase):
         self.assertIsInstance(ldflags, ComputedFlags)
         self.assertIsInstance(shlib, SharedLibrary)
         self.assertEqual(shlib.symbols_file, "foo.symbols")
+        self.assertEqual([str(d) for d in shlib.extra_link_deps], ["!foo.symbols"])
+        self.assertEqual(genfile.required_during_compile, ["foo.symbols"])
 
     def test_symbols_file_objdir_missing_generated(self):
         """Test that a SYMBOLS_FILE in the objdir that's missing
@@ -2265,6 +2373,34 @@ class TestEmitterBasic(unittest.TestCase):
             set(flags.flags["WASM_DEFINES"]),
             set(["-DFOO", '-DBAZ="abcd"', "-UQUX", "-DBAR=7", "-DVALUE=xyz"]),
         )
+
+    def _assert_wasm_link_flags(self, optimize, stack_size):
+        reader = self.reader(
+            "wasm-compile-flags",
+            extra_substs={
+                "WASM_CC": "clang",
+                "WASM_CXX": "clang++",
+                "MOZ_OPTIMIZE": optimize,
+            },
+        )
+        flags = list(self.read_topsrcdir(reader))[2]
+        self.assertEqual(
+            dict(flags.get_flags())["WASM_LDFLAGS"],
+            [
+                "-Wl,--export-all",
+                "-Wl,--stack-first",
+                f"-Wl,-z,stack-size={stack_size}",
+                "-Wl,--no-entry",
+                "-Wl,--import-memory",
+                "-Wl,--import-table",
+            ],
+        )
+
+    def test_wasm_link_flags(self):
+        self._assert_wasm_link_flags("1", 262144)
+
+    def test_wasm_link_flags_no_optimize(self):
+        self._assert_wasm_link_flags("", 1048576)
 
     def test_source_headers(self):
         reader = self.reader("reader-source-headers")

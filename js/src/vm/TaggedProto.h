@@ -20,16 +20,17 @@ namespace js {
 // certain kinds of proxies.
 class TaggedProto {
  public:
+  static constexpr uintptr_t LazyProtoBits = 0x1;
   static JSObject* const LazyProto;
 
   TaggedProto() : proto(nullptr) {}
   TaggedProto(const TaggedProto& other) = default;
   explicit TaggedProto(JSObject* proto) : proto(proto) {}
 
-  bool isDynamic() const { return proto == LazyProto; }
+  bool isDynamic() const { return uintptr_t(proto) == LazyProtoBits; }
   bool isObject() const {
     /* Skip nullptr and LazyProto. */
-    return uintptr_t(proto) > uintptr_t(TaggedProto::LazyProto);
+    return uintptr_t(proto) > LazyProtoBits;
   }
   JSObject* toObject() const {
     MOZ_ASSERT(isObject());
@@ -50,8 +51,6 @@ class TaggedProto {
   }
 
   bool operator==(const TaggedProto& other) const = default;
-
-  HashNumber hashCode() const;
 
   void trace(JSTracer* trc);
 
@@ -143,8 +142,6 @@ class WrappedPtrOperations<TaggedProto, Wrapper> {
   inline JSObject* toObject() const { return value().toObject(); }
   inline JSObject* toObjectOrNull() const { return value().toObjectOrNull(); }
   JSObject* raw() const { return value().raw(); }
-  HashNumber hashCode() const { return value().hashCode(); }
-  uint64_t uniqueId() const { return value().uniqueId(); }
 };
 
 // If the TaggedProto is a JSObject pointer, convert to that type and call |f|

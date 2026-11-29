@@ -92,7 +92,7 @@ class ChannelSendTest : public ::testing::Test {
         transport_controller_(
             RtpTransportConfig{.env = env_,
                                .bitrate_config = GetBitrateConfig(),
-                               .worker_thread = TaskQueueBase::Current()}) {
+                               .network_thread = TaskQueueBase::Current()}) {
     channel_ = voe::CreateChannelSend(env_, &transport_, nullptr, nullptr,
                                       crypto_options_, false, kRtcpIntervalMs,
                                       kSsrc, /*rtp_state=*/std::nullopt, kMid,
@@ -140,6 +140,20 @@ class ChannelSendTest : public ::testing::Test {
   std::unique_ptr<ChannelSendInterface> channel_;
   scoped_refptr<AudioEncoderFactory> encoder_factory_;
 };
+
+TEST_F(ChannelSendTest, SframeRequirementUpdateDropsAudioFrames) {
+  channel_->SetSframeOptions({.required = false});
+  channel_->StartSend();
+  EXPECT_CALL(transport_, SendRtp).Times(1);
+  ProcessNextFrame();
+  ProcessNextFrame();
+
+  channel_->SetSframeOptions({.required = true});
+  EXPECT_CALL(transport_, SendRtp).Times(0);
+  ProcessNextFrame();
+  ProcessNextFrame();
+  channel_->StopSend();
+}
 
 TEST_F(ChannelSendTest, StopSendShouldResetEncoder) {
   channel_->StartSend();

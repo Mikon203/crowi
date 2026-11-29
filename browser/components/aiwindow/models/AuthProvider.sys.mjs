@@ -13,14 +13,11 @@ const PREF_TOU_CONSENT_TIME = "browser.smartwindow.tos.consentTime";
 const lazy = XPCOMUtils.declareLazy({
   hasAIWindowToUConsent: {
     pref: PREF_TOU_CONSENT_TIME,
-    default: 0,
   },
   log: () =>
     console.createInstance({
       logModule: "AuthProvider",
-      maxLogLevel: Services.prefs.getBoolPref("browser.smartwindow.log", false)
-        ? "Debug"
-        : "Warn",
+      maxLogLevelPref: "browser.smartwindow.auth.logLevel",
     }),
 });
 

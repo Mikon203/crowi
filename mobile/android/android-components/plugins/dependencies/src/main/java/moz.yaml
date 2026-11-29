@@ -31,11 +31,11 @@ origin:
 
   # Human-readable identifier for this version/release
   # Generally "version NNN", "tag SSS", "bookmark SSS"
-  release: 904a4543e3f02963ac9d0c19ee66a7713360564c (2026-11-06T05:02:44).
+  release: b2d45f1c2963947bbf06f6cc786df7cb613227e8 (2026-11-28T05:02:16).
 
   # Revision to pull in
   # Must be a long or short commit SHA (long preferred)
-  revision: 904a4543e3f02963ac9d0c19ee66a7713360564c
+  revision: b2d45f1c2963947bbf06f6cc786df7cb613227e8
 
   # The package's license, where possible using the mnemonic from
   # https://spdx.org/licenses/
@@ -52,6 +52,7 @@ updatebot:
         enabled: true
         frequency: every
     try-preset: android-frontend
+    artifact-build: true
 
 vendoring:
   url: https://github.com/mozilla/application-services

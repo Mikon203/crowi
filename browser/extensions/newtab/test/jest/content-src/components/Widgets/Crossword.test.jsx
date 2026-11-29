@@ -161,22 +161,29 @@ describe("<Crossword>", () => {
   });
 
   describe("learn more action", () => {
-    it("dispatches OPEN_LINK with the shared SUMO URL", () => {
+    it("dispatches OPEN_LINK with the shared SUMO URL in a new tab", () => {
       const { container, dispatch } = renderCrossword();
-      const learnMoreItem = container.querySelector("panel-item.learn-more");
+      const learnMoreItem = container.querySelector(
+        "panel-item[data-l10n-id='newtab-crossword-widget-menu-learn-more']"
+      );
       fireEvent.click(learnMoreItem);
 
       const openLinkCall = dispatch.mock.calls.find(
         ([action]) => action?.type === at.OPEN_LINK
       );
-      expect(openLinkCall?.[0].data.url).toBe(
-        "https://support.mozilla.org/kb/firefox-new-tab-widgets"
-      );
+      expect(openLinkCall?.[0].data).toEqual({
+        url: "https://support.mozilla.org/kb/firefox-new-tab-widgets",
+        where: "tab",
+      });
     });
 
     it("dispatches a learn_more WIDGETS_USER_EVENT", () => {
       const { container, dispatch } = renderCrossword();
-      fireEvent.click(container.querySelector("panel-item.learn-more"));
+      fireEvent.click(
+        container.querySelector(
+          "panel-item[data-l10n-id='newtab-crossword-widget-menu-learn-more']"
+        )
+      );
 
       const userEventCall = dispatch.mock.calls.find(
         ([action]) =>
@@ -279,6 +286,39 @@ describe("<Crossword>", () => {
       });
       expect(container.querySelector("article.crossword")).toBeNull();
     });
+
+    // A preloaded newtab renders while hidden; a puzzle loaded then would show
+    // its state from before the user solved it in another tab.
+    it("waits for a hidden page to be shown before loading the puzzle", () => {
+      const setVisibility = value => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value,
+        });
+        fireEvent(document, new Event("visibilitychange"));
+      };
+      try {
+        setVisibility("hidden");
+        const { container } = renderCrossword();
+        const frame = container.querySelector("iframe.crossword-frame");
+        expect(frame).not.toHaveAttribute("src");
+
+        setVisibility("visible");
+        expect(frame).toHaveAttribute(
+          "src",
+          "https://prod-games-particle.merino.prod.webservices.mozgcp.net/index.html"
+        );
+
+        // Hiding the page again keeps the loaded puzzle.
+        setVisibility("hidden");
+        expect(frame).toHaveAttribute(
+          "src",
+          "https://prod-games-particle.merino.prod.webservices.mozgcp.net/index.html"
+        );
+      } finally {
+        setVisibility("visible");
+      }
+    });
   });
 
   describe("change size action", () => {
@@ -348,6 +388,22 @@ describe("<Crossword>", () => {
       expect(message.requestId).toMatch(/^firefox-menu-/);
       expect(targetOrigin).toBe(MERINO_ORIGIN);
       expect(targetOrigin).not.toBe("*");
+    });
+
+    it("posts see_theme_articles when Show articles is clicked", () => {
+      const { container } = renderCrossword();
+      const frame = container.querySelector("iframe.crossword-frame");
+      const postSpy = jest
+        .spyOn(frame.contentWindow, "postMessage")
+        .mockImplementation(() => {});
+
+      fireEvent.click(container.querySelector("panel-item.show-articles"));
+
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(postSpy.mock.calls[0][0]).toMatchObject({
+        type: "menu_action",
+        action: "see_theme_articles",
+      });
     });
 
     it("posts reveal_grid when Solve puzzle is clicked", () => {
@@ -895,8 +951,8 @@ describe("<Crossword>", () => {
     });
   });
 
-  describe("menu strings", () => {
-    it("hardcodes the crossword-specific items and keeps shared chrome ids", () => {
+  describe("localized strings", () => {
+    it("uses preview Fluent ids for crossword items and keeps shared chrome ids", () => {
       const { container } = renderCrossword();
       const menu = container.querySelector("#crossword-context-menu");
 
@@ -906,16 +962,30 @@ describe("<Crossword>", () => {
         "data-l10n-id",
         "newtab-crossword-widget-open-menu-button"
       );
-      // Crossword-specific menu items are hardcoded inline (English-only).
-      expect(menu.querySelector("panel-item.show-all-clues")).toHaveTextContent(
-        "Show clues"
+      // Crossword-specific strings live in the English-only newtabPreview.ftl.
+      expect(
+        container.querySelector(".newtab-crossword-title")
+      ).toHaveAttribute("data-l10n-id", "newtab-crossword-widget-title");
+      expect(container.querySelector("iframe.crossword-frame")).toHaveAttribute(
+        "data-l10n-id",
+        "newtab-crossword-widget-frame"
       );
-      expect(menu.querySelector("panel-item.solve-puzzle")).toHaveTextContent(
-        "Solve puzzle"
+      expect(menu.querySelector("panel-item.show-all-clues")).toHaveAttribute(
+        "data-l10n-id",
+        "newtab-crossword-widget-menu-show-clues"
+      );
+      expect(menu.querySelector("panel-item.solve-puzzle")).toHaveAttribute(
+        "data-l10n-id",
+        "newtab-crossword-widget-menu-solve-puzzle"
       );
       expect(
         menu.querySelector(
           "panel-item[data-l10n-id='newtab-crossword-menu-powered-by-particle']"
+        )
+      ).toBeInTheDocument();
+      expect(
+        menu.querySelector(
+          "panel-item[data-l10n-id='newtab-crossword-widget-menu-learn-more']"
         )
       ).toBeInTheDocument();
 
@@ -985,7 +1055,11 @@ describe("<Crossword>", () => {
     it("flips the interaction pref via handleUserInteraction on a menu action", () => {
       const handleUserInteraction = jest.fn();
       const { container } = renderCrossword({ handleUserInteraction });
-      fireEvent.click(container.querySelector("panel-item.learn-more"));
+      fireEvent.click(
+        container.querySelector(
+          "panel-item[data-l10n-id='newtab-crossword-widget-menu-learn-more']"
+        )
+      );
       expect(handleUserInteraction).toHaveBeenCalledWith("crossword");
     });
 

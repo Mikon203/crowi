@@ -39,8 +39,11 @@ const lazy = XPCOMUtils.declareLazy({
   SessionFile: "moz-src:///browser/components/sessionstore/SessionFile.sys.mjs",
   StartupPerformance:
     "moz-src:///browser/components/sessionstore/StartupPerformance.sys.mjs",
+  TabGroupIntegrity:
+    "moz-src:///browser/components/sessionstore/TabGroupIntegrity.sys.mjs",
   sessionStoreLogger:
     "moz-src:///browser/components/sessionstore/SessionLogger.sys.mjs",
+  TabState: "moz-src:///browser/components/sessionstore/TabState.sys.mjs",
 });
 
 const STATE_RUNNING_STR = "running";
@@ -162,12 +165,14 @@ class _SessionStartup {
    * @param origin Which file we loaded from, or "empty" if none.
    * @param useOldExtension Whether |origin| used the legacy file format.
    * @param fileStates What we saw of each candidate file, see SessionFile.read.
+   * @param parsed The session state as read from |origin|, or null if none.
    */
-  #recordSessionAvailability({ origin, useOldExtension, fileStates }) {
+  #recordSessionAvailability({ origin, useOldExtension, fileStates, parsed }) {
     let format = "none";
     if (origin != "empty") {
       format = useOldExtension ? "js" : "jsonlz4";
     }
+    let contents = parsed ? lazy.SessionFile.countContents(parsed) : null;
     let availability = {
       origin,
       format,
@@ -186,6 +191,11 @@ class _SessionStartup {
       restarted_by_os: Services.appinfo.restartedByOS,
       resuming_after_os_restart: this.#resumingAfterOsRestart,
     };
+    if (contents) {
+      availability.windows = contents.windows;
+      availability.tabs = contents.tabs;
+      availability.closed_windows = contents.closedWindows;
+    }
     Glean.sessionRestore.startupSessionAvailability.record(availability);
     lazy.sessionStoreLogger.debug("Session availability", availability);
   }
@@ -204,7 +214,12 @@ class _SessionStartup {
     useOldExtension,
     fileStates,
   }) {
-    this.#recordSessionAvailability({ origin, useOldExtension, fileStates });
+    this.#recordSessionAvailability({
+      origin,
+      useOldExtension,
+      fileStates,
+      parsed,
+    });
     const crashReasons = {
       FINAL_STATE_WRITING_INCOMPLETE: "final-state-write-incomplete",
       SESSION_STATE_FLAG_MISSING:
@@ -247,6 +262,9 @@ class _SessionStartup {
       gOnceInitializedDeferred.resolve();
       return;
     }
+
+    lazy.TabState.upgradeLegacyUrlbarOverrideInSession(this.#initialState);
+    this.#recordTabGroupIntegrity(this.#initialState);
 
     let initialState = this.#initialState;
     Services.tm.idleDispatchToMainThread(() => {
@@ -378,6 +396,29 @@ class _SessionStartup {
 
   get onceInitialized() {
     return gOnceInitializedDeferred.promise;
+  }
+
+  /**
+   * Must run before lastSessionState is discarded for a deferred startup, and before
+   * SessionStore changes the state.
+   *
+   * @param {object} state
+   */
+  #recordTabGroupIntegrity(state) {
+    try {
+      let { checked, problems } = lazy.TabGroupIntegrity.check(state);
+      for (let [label, count] of Object.entries(checked)) {
+        Glean.sessionRestore.tabGroupIntegrityChecked[label].add(count);
+      }
+      for (let [label, count] of Object.entries(problems)) {
+        Glean.sessionRestore.tabGroupIntegrityProblems[label].add(count);
+      }
+      if (Object.keys(problems).length) {
+        lazy.sessionStoreLogger.warn("Tab group integrity problems", problems);
+      }
+    } catch (ex) {
+      lazy.sessionStoreLogger.error("Failed to check tab group integrity", ex);
+    }
   }
 
   /**

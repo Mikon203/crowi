@@ -25,12 +25,10 @@
 #include "api/audio_options.h"
 #include "api/create_modular_peer_connection_factory.h"
 #include "api/create_peerconnection_factory.h"
-#include "api/data_channel_interface.h"
 #include "api/enable_media_with_defaults.h"
 #include "api/environment/environment.h"
 #include "api/environment/environment_factory.h"
 #include "api/field_trials_view.h"
-#include "api/jsep.h"
 #include "api/make_ref_counted.h"
 #include "api/media_stream_interface.h"
 #include "api/media_types.h"
@@ -59,14 +57,16 @@
 #include "p2p/test/fake_port_allocator.h"
 #include "pc/connection_context.h"
 #include "pc/test/fake_audio_capture_module.h"
+#include "pc/test/fake_rtc_certificate_generator.h"
+#include "pc/test/fake_video_track_renderer.h"
 #include "pc/test/fake_video_track_source.h"
+#include "pc/test/mock_peer_connection_observers.h"
 #include "rtc_base/event.h"
 #include "rtc_base/internal/default_socket_server.h"
 #include "rtc_base/net_helper.h"
 #include "rtc_base/network.h"
 #include "rtc_base/socket_address.h"
 #include "rtc_base/socket_server.h"
-#include "rtc_base/system/ignore_warnings.h"
 #include "rtc_base/thread.h"
 #include "test/create_test_environment.h"
 #include "test/create_test_field_trials.h"
@@ -74,12 +74,6 @@
 #include "test/gtest.h"
 #include "test/run_loop.h"
 #include "test/testsupport/file_utils.h"
-
-#ifdef WEBRTC_ANDROID
-#include "pc/test/android_test_initializer.h"
-#endif
-#include "pc/test/fake_rtc_certificate_generator.h"
-#include "pc/test/fake_video_track_renderer.h"
 
 namespace webrtc {
 namespace {
@@ -114,24 +108,6 @@ constexpr char kStunIceServerWithIPv6AddressWithoutPort[] =
     "stun:[2401:fa00:4::]";
 constexpr char kTurnIceServerWithIPv6Address[] = "turn:[2401:fa00:4::]:1234";
 
-class NullPeerConnectionObserver : public PeerConnectionObserver {
- public:
-  ~NullPeerConnectionObserver() override = default;
-  void OnSignalingChange(
-      PeerConnectionInterface::SignalingState new_state) override {}
-  void OnAddStream(scoped_refptr<MediaStreamInterface> stream) override {}
-  void OnRemoveStream(scoped_refptr<MediaStreamInterface> stream) override {}
-  void OnDataChannel(
-      scoped_refptr<DataChannelInterface> data_channel) override {}
-  void OnRenegotiationNeeded() override {}
-  void OnIceConnectionChange(
-      PeerConnectionInterface::IceConnectionState new_state) override {}
-  void OnIceGatheringChange(
-      PeerConnectionInterface::IceGatheringState new_state) override {}
-  void OnIceCandidate(const IceCandidate* candidate) override {}
-  void OnIceCandidateRemoved(const IceCandidate* candidate) override {}
-};
-
 class MockNetworkManager : public NetworkManager {
  public:
   MOCK_METHOD(void, StartUpdating, (), (override));
@@ -151,9 +127,6 @@ class PeerConnectionFactoryTest : public ::testing::Test {
 
  private:
   void SetUp() override {
-#ifdef WEBRTC_ANDROID
-    InitializeAndroidObjects();
-#endif
     // Use fake audio device module since we're only testing the interface
     // level, and using a real one could make tests flaky e.g. when run in
     // parallel.
@@ -284,10 +257,6 @@ class PeerConnectionFactoryTest : public ::testing::Test {
 // for a PeerConnectionFactory unit test.
 // See https://bugs.chromium.org/p/webrtc/issues/detail?id=7806 for details.
 TEST(PeerConnectionFactoryTestInternal, DISABLED_CreatePCUsingInternalModules) {
-#ifdef WEBRTC_ANDROID
-  InitializeAndroidObjects();
-#endif
-
   scoped_refptr<PeerConnectionFactoryInterface> factory(
       CreatePeerConnectionFactory(
           nullptr /* network_thread */, nullptr /* signaling_thread */,
@@ -806,72 +775,16 @@ TEST(PeerConnectionFactoryDependenciesTest,
 }
 #endif
 
-TEST(ConnectionContextTest,
-     WorkerThreadDefaultsToNetworkThreadWhenWorkerThreadNotSet) {
-  Environment env = CreateTestEnvironment();
-  PeerConnectionFactoryDependencies dependencies;
-  dependencies.signaling_thread = Thread::Current();
-  auto context = ConnectionContext::Create(env, &dependencies);
-  ASSERT_THAT(context, NotNull());
-  EXPECT_THAT(context->network_thread(), NotNull());
-  EXPECT_EQ(context->worker_thread(), context->network_thread());
-}
-
-TEST(ConnectionContextTest,
-     WorkerThreadThatCanCreateSocketsIsUsedAsNetworkThread) {
-  Environment env = CreateTestEnvironment();
-  std::unique_ptr<Thread> worker_thread = Thread::CreateWithSocketServer();
-  worker_thread->Start();
-  PeerConnectionFactoryDependencies dependencies;
-  dependencies.signaling_thread = Thread::Current();
-  // The test intentionally sets the deprecated member without setting
-  // `network_thread`, like some applications still do.
-  RTC_PUSH_IGNORING_WDEPRECATED_DECLARATIONS()
-  dependencies.worker_thread = worker_thread.get();
-  RTC_POP_IGNORING_WDEPRECATED_DECLARATIONS()
-  auto context = ConnectionContext::Create(env, &dependencies);
-  ASSERT_THAT(context, NotNull());
-  EXPECT_EQ(context->network_thread(), worker_thread.get());
-}
-
-TEST(ConnectionContextTest,
-     WorkerThreadThatCannotCreateSocketsIsNotUsedAsNetworkThread) {
-  Environment env = CreateTestEnvironment();
-  // Thread::Create() uses a NullSocketServer, which can't create sockets.
-  std::unique_ptr<Thread> worker_thread = Thread::Create();
-  worker_thread->Start();
-  PeerConnectionFactoryDependencies dependencies;
-  dependencies.signaling_thread = Thread::Current();
-  // The test intentionally sets the deprecated member without setting
-  // `network_thread`, like some applications still do.
-  RTC_PUSH_IGNORING_WDEPRECATED_DECLARATIONS()
-  dependencies.worker_thread = worker_thread.get();
-  RTC_POP_IGNORING_WDEPRECATED_DECLARATIONS()
-  auto context = ConnectionContext::Create(env, &dependencies);
-  ASSERT_THAT(context, NotNull());
-  EXPECT_EQ(context->worker_thread(), worker_thread.get());
-  EXPECT_NE(context->network_thread(), worker_thread.get());
-}
-
-TEST(ConnectionContextTest,
-     WorkerThreadThatCanCreateSocketsIsNotUsedWhenNetworkThreadIsSet) {
+TEST(ConnectionContextTest, SuppliedNetworkThreadIsUsed) {
   Environment env = CreateTestEnvironment();
   std::unique_ptr<Thread> network_thread = Thread::CreateWithSocketServer();
   network_thread->Start();
-  std::unique_ptr<Thread> worker_thread = Thread::CreateWithSocketServer();
-  worker_thread->Start();
   PeerConnectionFactoryDependencies dependencies;
   dependencies.signaling_thread = Thread::Current();
   dependencies.network_thread = network_thread.get();
-  // The test intentionally sets the deprecated member in order to verify that
-  // `network_thread` takes precedence over it.
-  RTC_PUSH_IGNORING_WDEPRECATED_DECLARATIONS()
-  dependencies.worker_thread = worker_thread.get();
-  RTC_POP_IGNORING_WDEPRECATED_DECLARATIONS()
   auto context = ConnectionContext::Create(env, &dependencies);
   ASSERT_THAT(context, NotNull());
   EXPECT_EQ(context->network_thread(), network_thread.get());
-  EXPECT_EQ(context->worker_thread(), worker_thread.get());
 }
 
 }  // namespace

@@ -6,6 +6,7 @@
 #include "RDDChild.h"
 #include "chrome/common/process_watcher.h"
 #include "mozilla/Preferences.h"
+#include "mozilla/ProfilerMarkers.h"
 #include "mozilla/StaticPrefs_media.h"
 #include "mozilla/dom/ContentParent.h"
 #include "mozilla/ipc/ProcessUtils.h"
@@ -23,7 +24,10 @@ bool RDDProcessHost::sLaunchWithMacSandbox = false;
 #endif
 
 RDDProcessHost::RDDProcessHost(Listener* aListener)
-    : GeckoChildProcessHost(GeckoProcessType_RDD), mListener(aListener) {
+    : GeckoChildProcessHost(GeckoProcessType_RDD),
+      mListener(aListener),
+      mLaunchPromise(
+          MakeRefPtr<GenericNonExclusivePromise::Private>(__func__)) {
   MOZ_COUNT_CTOR(RDDProcessHost);
 
 #if defined(XP_MACOSX) && defined(MOZ_SANDBOX)
@@ -45,6 +49,8 @@ bool RDDProcessHost::Launch(geckoargs::ChildProcessArgs aExtraOpts) {
   mPrefSerializer = std::make_unique<ipc::SharedPreferenceSerializer>();
   if (!mPrefSerializer->SerializeToSharedMemory(GeckoProcessType_RDD,
                                                 /* remoteType */ {})) {
+    PROFILER_MARKER_TEXT("RDDProcessHost", MEDIA_PLAYBACK, {},
+                         "Launch: pref serialization failed"_ns);
     return false;
   }
   mPrefSerializer->AddSharedPrefCmdLineArgs(*this, aExtraOpts);
@@ -69,6 +75,11 @@ bool RDDProcessHost::Launch(geckoargs::ChildProcessArgs aExtraOpts) {
             "RDDProcessHost::Launchtimeout",
             [weakSelf = ThreadSafeWeakPtr<RDDProcessHost>{this}]() {
               RefPtr<RDDProcessHost> self(weakSelf);
+              PROFILER_MARKER_FMT(
+                  "RDDProcessHost", MEDIA_PLAYBACK, {},
+                  "Launch timeout: alive={} shutdown={} checked={}", !!self,
+                  self && self->mShutdownRequested,
+                  self && self->mTimerChecked);
               if (!self || self->mShutdownRequested || self->mTimerChecked) {
                 // We have been deleted or the runnable has already started, we
                 // can abort.
@@ -82,55 +93,23 @@ bool RDDProcessHost::Launch(geckoargs::ChildProcessArgs aExtraOpts) {
   }
 
   if (!GeckoChildProcessHost::AsyncLaunch(std::move(aExtraOpts))) {
+    PROFILER_MARKER_TEXT("RDDProcessHost", MEDIA_PLAYBACK, {},
+                         "Launch: AsyncLaunch failed"_ns);
     mLaunchPhase = LaunchPhase::Complete;
     mPrefSerializer = nullptr;
     return false;
   }
-  return true;
-}
 
-RefPtr<GenericNonExclusivePromise> RDDProcessHost::LaunchPromise() {
-  MOZ_ASSERT(NS_IsMainThread());
-
-  if (mLaunchPromise) {
-    return mLaunchPromise;
-  }
-  mLaunchPromise = MakeRefPtr<GenericNonExclusivePromise::Private>(__func__);
   WhenProcessHandleReady()->Then(
       GetCurrentSerialEventTarget(), __func__,
-      [this, self = RefPtr{this}](
+      [self = RefPtr{this}](
           const ipc::ProcessHandlePromise::ResolveOrRejectValue& aResult) {
-        if (mShutdownRequested) {
-          // The RDDProcessHost is shutting down. Abort. The promise would have
-          // already been rejected.
-          return;
+        if (!self->mShutdownRequested &&
+            self->mLaunchPhase == LaunchPhase::Waiting) {
+          self->InitAfterConnect(aResult.IsResolve());
         }
-        if (mTimerChecked) {
-          // We hit the timeout earlier, abort.
-          return;
-        }
-        mTimerChecked = true;
-        if (aResult.IsReject()) {
-          RejectPromise();
-        }
-        // If aResult.IsResolve() then we have succeeded in launching the
-        // RDD process. The promise will be resolved once the channel has
-        // connected (or failed to) later.
       });
-  return mLaunchPromise;
-}
-
-void RDDProcessHost::OnChannelConnected(base::ProcessId peer_pid) {
-  MOZ_ASSERT(!NS_IsMainThread());
-
-  GeckoChildProcessHost::OnChannelConnected(peer_pid);
-
-  NS_DispatchToMainThread(NS_NewRunnableFunction(
-      "RDDProcessHost::OnChannelConnected", [this, self = RefPtr{this}]() {
-        if (!mShutdownRequested && mLaunchPhase == LaunchPhase::Waiting) {
-          InitAfterConnect(true);
-        }
-      }));
+  return true;
 }
 
 static uint64_t sRDDProcessTokenCounter = 0;
@@ -143,6 +122,8 @@ void RDDProcessHost::InitAfterConnect(bool aSucceeded) {
 
   mLaunchPhase = LaunchPhase::Complete;
 
+  PROFILER_MARKER_FMT("RDDProcessHost", MEDIA_PLAYBACK, {},
+                      "InitAfterConnect({})", aSucceeded);
   if (!aSucceeded) {
     RejectPromise();
     return;

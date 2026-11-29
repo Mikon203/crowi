@@ -175,7 +175,6 @@
 #include "mozilla/dom/TrustedTypeUtils.h"
 #include "mozilla/dom/TrustedTypesConstants.h"
 #include "mozilla/dom/VRDisplay.h"
-#include "mozilla/dom/VRDisplayEvent.h"
 #include "mozilla/dom/VRDisplayEventBinding.h"
 #include "mozilla/dom/VREventObserver.h"
 #include "mozilla/dom/VisualViewport.h"
@@ -1751,6 +1750,14 @@ void nsGlobalWindowInner::ReportToConsole(
                                   aMessageName.get(), aParams, aLocation);
 }
 
+void nsGlobalWindowInner::ReportToConsole(
+    uint32_t aErrorFlags, const nsCString& aCategory, FluentResourceFile aFile,
+    const nsCString& aL10nId, const nsTArray<intl::FluentArg>& aArgs,
+    const mozilla::SourceLocation& aLocation) {
+  nsContentUtils::ReportToConsole(aErrorFlags, aCategory, mDoc, aFile, aL10nId,
+                                  aArgs, aLocation);
+}
+
 nsresult nsGlobalWindowInner::EnsureScriptEnvironment() {
   // NOTE: We can't use FORWARD_TO_OUTER here because we don't want to fail if
   // we're called on an inactive inner window.
@@ -2167,6 +2174,11 @@ void nsGlobalWindowInner::GetEventTargetParent(EventChainPreVisitor& aVisitor) {
           mIsHandlingResizeEvent = true;
         }
       }
+      aVisitor.mWantsPostHandleEvent = true;
+      break;
+    case eUnload:
+    case eLoad:
+      aVisitor.mWantsPostHandleEvent = true;
       break;
     case eMouseDown:
       if (aVisitor.mEvent->IsTrusted()) {
@@ -2494,16 +2506,6 @@ nsresult nsGlobalWindowInner::PostHandleEvent(EventChainPostVisitor& aVisitor) {
 
     if (mVREventObserver) {
       mVREventObserver->NotifyAfterLoad();
-    }
-
-    uint32_t autoActivateVRDisplayID = 0;
-    nsGlobalWindowOuter* outer = GetOuterWindowInternal();
-    if (outer) {
-      autoActivateVRDisplayID = outer->GetAutoActivateVRDisplayID();
-    }
-    if (autoActivateVRDisplayID) {
-      DispatchVRDisplayActivate(autoActivateVRDisplayID,
-                                VRDisplayEventReason::Navigation);
     }
   }
 
@@ -4061,10 +4063,10 @@ void nsGlobalWindowInner::Prompt(const nsAString& aMessage,
 }
 
 void nsGlobalWindowInner::Focus(CallerType aCallerType, ErrorResult& aError) {
-  FORWARD_TO_OUTER_OR_THROW(FocusOuter,
-                            (aCallerType, /* aFromOtherProcess */ false,
-                             nsFocusManager::GenerateFocusActionId()),
-                            aError, );
+  LazyFocusActionId actionId;
+  FORWARD_TO_OUTER_OR_THROW(
+      FocusOuter, (aCallerType, /* aFromOtherProcess */ false, actionId),
+      aError, );
 }
 
 nsresult nsGlobalWindowInner::Focus(CallerType aCallerType) {
@@ -5320,12 +5322,11 @@ nsGlobalWindowInner::ShowSlowScriptDialog(JSContext* aCx,
   NS_ENSURE_TRUE(prompt, KillSlowScript);
 
   bool failed = false;
-  auto getString = [&](const char* name, PropertiesFile propFile =
-                                             PropertiesFile::DOM_PROPERTIES) {
+  auto getFluentString = [&](const nsACString& aL10nId,
+                             const nsTArray<intl::FluentArg>& aArgs = {}) {
     nsAutoString result;
-    nsresult rv = nsContentUtils::GetLocalizedString(propFile, name, result);
-
-    // GetStringFromName can return NS_OK and still give nullptr string
+    nsresult rv = nsContentUtils::FormatFluentString(
+        FluentResourceFile::DOM_DIALOGS, aL10nId, aArgs, result);
     failed = failed || NS_FAILED(rv) || result.IsEmpty();
     return result;
   };
@@ -5336,11 +5337,8 @@ nsGlobalWindowInner::ShowSlowScriptDialog(JSContext* aCx,
 
   nsAutoString title, checkboxMsg, msg;
   if (isAddonScript) {
-    title = getString("KillAddonScriptTitle");
-    checkboxMsg = getString("KillAddonScriptGlobalMessage");
-
-    auto appName =
-        getString("brandShortName", PropertiesFile::BRAND_PROPERTIES);
+    title = getFluentString("dom-slow-addon-script-dialog-title"_ns);
+    checkboxMsg = getFluentString("dom-slow-addon-script-dialog-checkbox"_ns);
 
     nsCOMPtr<nsIAddonPolicyService> aps =
         do_GetService("@mozilla.org/addons/policy-service;1");
@@ -5349,19 +5347,17 @@ nsGlobalWindowInner::ShowSlowScriptDialog(JSContext* aCx,
       addonName = aAddonId;
     }
 
-    rv = nsContentUtils::FormatLocalizedString(
-        msg, PropertiesFile::DOM_PROPERTIES, "KillAddonScriptMessage",
-        addonName, appName);
-
-    failed = failed || NS_FAILED(rv);
+    AutoTArray<intl::FluentArg, 1> args = {{"extensionName"_ns, addonName}};
+    msg = getFluentString("dom-slow-addon-script-dialog-message"_ns, args);
   } else {
-    title = getString("KillScriptTitle");
-    checkboxMsg = getString("DontAskAgain");
-    msg = getString("KillScriptMessage");
+    title = getFluentString("dom-slow-script-dialog-title"_ns);
+    checkboxMsg = getFluentString("dom-slow-script-dialog-dont-ask-again"_ns);
+    msg = getFluentString("dom-slow-script-dialog-message"_ns);
   }
 
-  auto stopButton = getString("StopScriptButton");
-  auto waitButton = getString("WaitForScriptButton");
+  auto stopButton = getFluentString("dom-slow-script-dialog-stop-button"_ns);
+  auto waitButton =
+      getFluentString("dom-slow-script-dialog-continue-button"_ns);
 
   if (failed) {
     NS_ERROR("Failed to get localized strings.");
@@ -5394,18 +5390,20 @@ nsGlobalWindowInner::ShowSlowScriptDialog(JSContext* aCx,
         ++cutLength;
       }
 
-      // Insert U+2026 HORIZONTAL ELLIPSIS
-      filenameUTF16.ReplaceLiteral(cutStart, cutLength, u"\x2026");
+      nsAutoString ellipsis;
+      intl::LocaleService::GetInstance()->GetEllipsis(ellipsis);
+      filenameUTF16.Replace(cutStart, cutLength, ellipsis);
     }
-    rv = nsContentUtils::FormatLocalizedString(
-        scriptLocation, PropertiesFile::DOM_PROPERTIES, "KillScriptLocation",
-        filenameUTF16);
+    filenameUTF16.Append(':');
+    filenameUTF16.AppendInt(lineno);
+    AutoTArray<intl::FluentArg, 1> args = {{"location"_ns, filenameUTF16}};
+    rv = nsContentUtils::FormatFluentString(
+        FluentResourceFile::DOM_DIALOGS, "dom-slow-script-dialog-location"_ns,
+        args, scriptLocation);
 
     if (NS_SUCCEEDED(rv)) {
       msg.AppendLiteral("\n\n");
       msg.Append(scriptLocation);
-      msg.Append(':');
-      msg.AppendInt(lineno);
     }
   }
 
@@ -7038,7 +7036,7 @@ void nsGlobalWindowInner::GetGamepads(nsTArray<RefPtr<Gamepad>>& aGamepads) {
   // mGamepads.Count() may not be sufficient, but it's not harmful.
   aGamepads.SetCapacity(mGamepads.Count());
   for (const auto& entry : mGamepads) {
-    Gamepad* gamepad = entry.GetWeak();
+    Gamepad* gamepad = entry.GetRawPtr();
     aGamepads.EnsureLengthAtLeast(gamepad->Index() + 1);
     aGamepads[gamepad->Index()] = gamepad;
   }
@@ -7077,7 +7075,7 @@ void nsGlobalWindowInner::SyncGamepadState() {
   if (mHasSeenGamepadInput) {
     RefPtr<GamepadManager> gamepadManager(GamepadManager::GetService());
     for (const auto& entry : mGamepads) {
-      gamepadManager->SyncGamepadState(entry.GetKey(), this, entry.GetWeak());
+      gamepadManager->SyncGamepadState(entry.GetKey(), this, entry.GetRawPtr());
     }
   }
 }
@@ -7107,154 +7105,6 @@ void nsGlobalWindowInner::NotifyPresentationGenerationChanged(
   for (const auto& display : mVRDisplays) {
     if (display->DisplayId() == aDisplayID) {
       display->OnPresentationGenerationChanged();
-    }
-  }
-}
-
-void nsGlobalWindowInner::DispatchVRDisplayActivate(
-    uint32_t aDisplayID, mozilla::dom::VRDisplayEventReason aReason) {
-  // Ensure that our list of displays is up to date
-  VRDisplay::UpdateVRDisplays(mVRDisplays, this);
-
-  // Search for the display identified with aDisplayID and fire the
-  // event if found.
-  for (const auto& display : mVRDisplays) {
-    if (display->DisplayId() == aDisplayID) {
-      if (aReason != VRDisplayEventReason::Navigation &&
-          display->IsAnyPresenting(gfx::kVRGroupContent)) {
-        // We only want to trigger this event if nobody is presenting to the
-        // display already or when a page is loaded by navigating away
-        // from a page with an active VR Presentation.
-        continue;
-      }
-
-      VRDisplayEventInit init;
-      init.mBubbles = false;
-      init.mCancelable = false;
-      init.mDisplay = display;
-      init.mReason.Construct(aReason);
-
-      RefPtr<VRDisplayEvent> event =
-          VRDisplayEvent::Constructor(this, u"vrdisplayactivate"_ns, init);
-      // vrdisplayactivate is a trusted event, allowing VRDisplay.requestPresent
-      // to be used in response to link traversal, user request (chrome UX), and
-      // HMD mounting detection sensors.
-      event->SetTrusted(true);
-      // VRDisplay.requestPresent normally requires a user gesture; however, an
-      // exception is made to allow it to be called in response to
-      // vrdisplayactivate during VR link traversal.
-      display->StartHandlingVRNavigationEvent();
-      DispatchEvent(*event);
-      display->StopHandlingVRNavigationEvent();
-      // Once we dispatch the event, we must not access any members as an event
-      // listener can do anything, including closing windows.
-      return;
-    }
-  }
-}
-
-void nsGlobalWindowInner::DispatchVRDisplayDeactivate(
-    uint32_t aDisplayID, mozilla::dom::VRDisplayEventReason aReason) {
-  // Ensure that our list of displays is up to date
-  VRDisplay::UpdateVRDisplays(mVRDisplays, this);
-
-  // Search for the display identified with aDisplayID and fire the
-  // event if found.
-  for (const auto& display : mVRDisplays) {
-    if (display->DisplayId() == aDisplayID && display->IsPresenting()) {
-      // We only want to trigger this event to content that is presenting to
-      // the display already.
-
-      VRDisplayEventInit init;
-      init.mBubbles = false;
-      init.mCancelable = false;
-      init.mDisplay = display;
-      init.mReason.Construct(aReason);
-
-      RefPtr<VRDisplayEvent> event =
-          VRDisplayEvent::Constructor(this, u"vrdisplaydeactivate"_ns, init);
-      event->SetTrusted(true);
-      DispatchEvent(*event);
-      // Once we dispatch the event, we must not access any members as an event
-      // listener can do anything, including closing windows.
-      return;
-    }
-  }
-}
-
-void nsGlobalWindowInner::DispatchVRDisplayConnect(uint32_t aDisplayID) {
-  // Ensure that our list of displays is up to date
-  VRDisplay::UpdateVRDisplays(mVRDisplays, this);
-
-  // Search for the display identified with aDisplayID and fire the
-  // event if found.
-  for (const auto& display : mVRDisplays) {
-    if (display->DisplayId() == aDisplayID) {
-      // Fire event even if not presenting to the display.
-      VRDisplayEventInit init;
-      init.mBubbles = false;
-      init.mCancelable = false;
-      init.mDisplay = display;
-      // VRDisplayEvent.reason is not set for vrdisplayconnect
-
-      RefPtr<VRDisplayEvent> event =
-          VRDisplayEvent::Constructor(this, u"vrdisplayconnect"_ns, init);
-      event->SetTrusted(true);
-      DispatchEvent(*event);
-      // Once we dispatch the event, we must not access any members as an event
-      // listener can do anything, including closing windows.
-      return;
-    }
-  }
-}
-
-void nsGlobalWindowInner::DispatchVRDisplayDisconnect(uint32_t aDisplayID) {
-  // Ensure that our list of displays is up to date
-  VRDisplay::UpdateVRDisplays(mVRDisplays, this);
-
-  // Search for the display identified with aDisplayID and fire the
-  // event if found.
-  for (const auto& display : mVRDisplays) {
-    if (display->DisplayId() == aDisplayID) {
-      // Fire event even if not presenting to the display.
-      VRDisplayEventInit init;
-      init.mBubbles = false;
-      init.mCancelable = false;
-      init.mDisplay = display;
-      // VRDisplayEvent.reason is not set for vrdisplaydisconnect
-
-      RefPtr<VRDisplayEvent> event =
-          VRDisplayEvent::Constructor(this, u"vrdisplaydisconnect"_ns, init);
-      event->SetTrusted(true);
-      DispatchEvent(*event);
-      // Once we dispatch the event, we must not access any members as an event
-      // listener can do anything, including closing windows.
-      return;
-    }
-  }
-}
-
-void nsGlobalWindowInner::DispatchVRDisplayPresentChange(uint32_t aDisplayID) {
-  // Ensure that our list of displays is up to date
-  VRDisplay::UpdateVRDisplays(mVRDisplays, this);
-
-  // Search for the display identified with aDisplayID and fire the
-  // event if found.
-  for (const auto& display : mVRDisplays) {
-    if (display->DisplayId() == aDisplayID) {
-      // Fire event even if not presenting to the display.
-      VRDisplayEventInit init;
-      init.mBubbles = false;
-      init.mCancelable = false;
-      init.mDisplay = display;
-      // VRDisplayEvent.reason is not set for vrdisplaypresentchange
-      RefPtr<VRDisplayEvent> event =
-          VRDisplayEvent::Constructor(this, u"vrdisplaypresentchange"_ns, init);
-      event->SetTrusted(true);
-      DispatchEvent(*event);
-      // Once we dispatch the event, we must not access any members as an event
-      // listener can do anything, including closing windows.
-      return;
     }
   }
 }

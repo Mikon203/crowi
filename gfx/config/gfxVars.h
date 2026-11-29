@@ -26,6 +26,8 @@ class MOZ_STACK_CLASS gfxVarsCollectUpdates;
       MediaCodecsSupported())                                    \
     _(PlatformMediaCodecs10BitSupported, MediaCodecsSupported,   \
       MediaCodecsSupported())                                    \
+    _(PlatformMediaCodecsAdaptivePlayback, MediaCodecsSupported, \
+      MediaCodecsSupported())                                    \
     _(PlatformH264HwDecodeMaxSize, IntSize, IntSize())           \
     _(PlatformHEVCHwDecodeMaxSize, IntSize, IntSize())           \
     _(PlatformVP8HwDecodeMaxSize, IntSize, IntSize())            \
@@ -102,6 +104,7 @@ class MOZ_STACK_CLASS gfxVarsCollectUpdates;
   _(UseEGL, bool, false)                                           \
   _(DrmRenderDevice, nsCString, nsCString())                       \
   _(UseDMABuf, bool, false)                                        \
+  _(UseDMABufYUVDirectComposition, bool, false)                    \
   _(UseDMABufWebGL, bool, true)                                    \
   _(DMABufModifiersXRGB, ArrayOfuint64_t, nsTArray<uint64_t>())    \
   _(DMABufModifiersARGB, ArrayOfuint64_t, nsTArray<uint64_t>())    \

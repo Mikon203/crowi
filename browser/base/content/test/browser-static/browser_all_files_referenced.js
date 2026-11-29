@@ -34,6 +34,7 @@ var gExceptionPaths = [
   "chrome://activity-stream/content/data/content/assets/tabs-top-zap-transparent.svg",
   "chrome://activity-stream/content/data/content/assets/euo-tab-orientation.svg",
   "chrome://activity-stream/content/data/content/assets/euo-chatbot.svg",
+  "chrome://browser/content/aiwindow/assets/agent-watch-kit.svg",
   "chrome://browser/content/assets/moz-vpn.svg",
   "chrome://browser/content/assets/vpn-logo.svg",
   "chrome://browser/content/asrouter/assets/fox-with-box-on-cloud.svg",
@@ -54,6 +55,8 @@ var gExceptionPaths = [
   "chrome://activity-stream/content/data/content/assets/kit-sit-look-up.svg",
   "chrome://activity-stream/content/data/content/assets/pic-cursor.svg",
   "chrome://activity-stream/content/data/content/assets/pic-shield.svg",
+  "chrome://activity-stream/content/data/content/assets/sparkles-ai.svg",
+  "chrome://activity-stream/content/data/content/assets/block.svg",
 
   // toolkit/components/pdfjs/content/build/pdf.js
   "resource://pdf.js/web/images/",
@@ -62,6 +65,8 @@ var gExceptionPaths = [
   "resource://pdf.js/web/wasm/openjpeg_nowasm_fallback.js",
   "resource://pdf.js/web/wasm/jbig2_nowasm_fallback.js",
   "resource://pdf.js/web/wasm/hellbox_nowasm_fallback.js",
+  // Worker chunks loaded on demand using a dynamic import in pdf.worker.mjs.
+  "resource://pdf.js/build/pdf.worker.",
 
   // Exclude the form autofill path that has been moved out of the extensions to
   // toolkit, see bug 1691821.
@@ -70,7 +75,12 @@ var gExceptionPaths = [
   "resource://gre/localization/en-US/toolkit/formautofill",
 
   // Exclude all services-automation because they are used through webdriver
-  "resource://gre/modules/services-automation/",
+  "moz-src:///services/automation/",
+
+  // BrowserAIDriver.sys.mjs is only loaded dynamically via ChromeUtils.importESModule
+  // from bootstrap.js, which is injected by the external Python ai driver through
+  // Selenium, similar to services/automation above.
+  "moz-src:///browser/components/ai/driver/",
 
   // Paths from this folder are constructed in NetErrorParent.sys.mjs based on
   // the type of cert or net error the user is encountering.
@@ -85,9 +95,6 @@ var gExceptionPaths = [
 
   // Nimbus schemas are referenced programmatically.
   "resource://nimbus/schemas/",
-
-  // Normandy schemas are referenced programmatically.
-  "resource://normandy/schemas/",
 
   // ASRouter schemas are referenced programmatically.
   "chrome://browser/content/asrouter/schemas/",
@@ -267,18 +274,6 @@ var allowlist = [
   // Bug 1494170
   // (The references to these files are dynamically generated, so the test can't
   // find the references)
-  {
-    file: "chrome://devtools/skin/images/aboutdebugging-firefox-aurora.svg",
-    isFromDevTools: true,
-  },
-  {
-    file: "chrome://devtools/skin/images/aboutdebugging-firefox-beta.svg",
-    isFromDevTools: true,
-  },
-  {
-    file: "chrome://devtools/skin/images/aboutdebugging-firefox-release.svg",
-    isFromDevTools: true,
-  },
   { file: "chrome://devtools/skin/images/next.svg", isFromDevTools: true },
 
   // Bug 1526672
@@ -341,6 +336,12 @@ var allowlist = [
   // dom/xslt/xslt/txMozillaXSLTProcessor.cpp
   { file: "resource://gre/localization/en-US/dom/xslt.ftl" },
 
+  // dom/base/nsContentUtils.cpp
+  { file: "resource://gre/localization/en-US/dom/dom.ftl" },
+  { file: "resource://gre/localization/en-US/dom/deprecations.ftl" },
+  { file: "resource://gre/localization/en-US/dom/dialogs.ftl" },
+  { file: "resource://gre/localization/en-US/dom/form-validation.ftl" },
+
   // A QA and dev debug tool.
   { file: "chrome://browser/content/places/interactionsViewer.html" },
 
@@ -350,8 +351,19 @@ var allowlist = [
     file: "moz-src:///browser/components/backup/resources/CookiesBackupResource.sys.mjs",
   },
 
-  // Bug 2078933: The widget dashboard will generate widgets with this module.
-  { file: "moz-src:///browser/components/widgets/WidgetGenerator.sys.mjs" },
+  // Bug 2088187: Smart Window Digests will use this form for setup.
+  {
+    file: "chrome://browser/content/aiwindow/components/smartwindow-digest-form.mjs",
+  },
+
+  // Bug 2092347: Smart Window Digests will use this modal.
+  {
+    file: "chrome://browser/content/aiwindow/components/smartwindow-digest-modal.mjs",
+  },
+  // Bug 2088187: Smart Window Digests Toasts.
+  {
+    file: "chrome://browser/content/aiwindow/components/smartwindow-digest-toast.mjs",
+  },
 ];
 
 if (AppConstants.NIGHTLY_BUILD) {
@@ -437,12 +449,6 @@ if (!isDevtools) {
   if (!AppConstants.ENABLE_WEBDRIVER) {
     allowlist.add("moz-src:///devtools/platform/jsdebugger.sys.mjs");
   }
-}
-
-if (AppConstants.MOZ_CODE_COVERAGE) {
-  allowlist.add(
-    "chrome://remote/content/marionette/PerTestCoverageUtils.sys.mjs"
-  );
 }
 
 const gInterestingCategories = new Set([

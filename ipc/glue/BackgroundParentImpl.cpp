@@ -378,32 +378,31 @@ bool BackgroundParentImpl::DeallocPBackgroundLSSimpleRequestParent(
 
 BackgroundParentImpl::PBackgroundLocalStorageCacheParent*
 BackgroundParentImpl::AllocPBackgroundLocalStorageCacheParent(
-    const PrincipalInfo& aPrincipalInfo, const nsACString& aOriginKey,
-    const uint32_t& aPrivateBrowsingId) {
+    Tainted<NotNull<RefPtr<nsIPrincipal>>>& aPrincipal,
+    const nsACString& aOriginKey, const uint32_t& aPrivateBrowsingId) {
   AssertIsInMainProcess();
   AssertIsOnBackgroundThread();
 
+  auto principal = BackgroundParent::ValidatePrincipal(this, aPrincipal);
+  if (!principal) {
+    return nullptr;
+  }
+
   return mozilla::dom::AllocPBackgroundLocalStorageCacheParent(
-      aPrincipalInfo, aOriginKey, aPrivateBrowsingId);
+      *principal, aOriginKey, aPrivateBrowsingId);
 }
 
 mozilla::ipc::IPCResult
 BackgroundParentImpl::RecvPBackgroundLocalStorageCacheConstructor(
     PBackgroundLocalStorageCacheParent* aActor,
-    const PrincipalInfo& aPrincipalInfo, const nsACString& aOriginKey,
-    const uint32_t& aPrivateBrowsingId) {
+    Tainted<NotNull<RefPtr<nsIPrincipal>>>&& /* aPrincipal */,
+    const nsACString& aOriginKey, const uint32_t& aPrivateBrowsingId) {
   AssertIsInMainProcess();
   AssertIsOnBackgroundThread();
   MOZ_ASSERT(aActor);
 
-  if (!BackgroundParent::ValidatePrincipalInfo(this, aPrincipalInfo)) {
-    return IPC_FAIL(
-        this,
-        "Invalid aPrincipalInfo in PBackgroundLocalStorageCacheConstructor");
-  }
-
   return mozilla::dom::RecvPBackgroundLocalStorageCacheConstructor(
-      this, aActor, aPrincipalInfo, aOriginKey, aPrivateBrowsingId);
+      this, aActor, aOriginKey, aPrivateBrowsingId);
 }
 
 bool BackgroundParentImpl::DeallocPBackgroundLocalStorageCacheParent(
@@ -501,7 +500,7 @@ mozilla::ipc::IPCResult BackgroundParentImpl::RecvCreateFileSystemManagerParent(
 
 mozilla::ipc::IPCResult BackgroundParentImpl::RecvCreateWebTransportParent(
     const nsAString& aURL, Tainted<RefPtr<nsIPrincipal>>&& aPrincipal,
-    const uint64_t& aBrowsingContextID, const IPCClientInfo& aClientInfo,
+    const uint64_t& aBrowsingContextID, Tainted<IPCClientInfo>&& aClientInfo,
     const bool& aDedicated, const bool& aRequireUnreliable,
     const uint32_t& aCongestionControl, nsTArray<nsString>&& aProtocols,
     nsTArray<WebTransportHeader>&& aHeaders,
@@ -520,9 +519,9 @@ mozilla::ipc::IPCResult BackgroundParentImpl::RecvCreateWebTransportParent(
     return IPC_FAIL(this, "CreateWebTransport aPrincipal is invalid");
   }
 
-  if (!dom::ClientIsValidPrincipalInfo(
-          aClientInfo.principalInfo(),
-          BackgroundParent::GetLoadedOrigins(this))) {
+  Maybe<IPCClientInfo&> clientInfo = dom::ValidateClientInfo(
+      aClientInfo, BackgroundParent::GetLoadedOrigins(this));
+  if (!clientInfo) {
     return IPC_FAIL(
         this,
         "CreateWebTransport ClientInfo principal not valid for remote type");
@@ -530,7 +529,7 @@ mozilla::ipc::IPCResult BackgroundParentImpl::RecvCreateWebTransportParent(
 
   RefPtr<mozilla::dom::WebTransportParent> webt =
       new mozilla::dom::WebTransportParent();
-  webt->Create(aURL, *principal, aBrowsingContextID, aClientInfo, aDedicated,
+  webt->Create(aURL, *principal, aBrowsingContextID, *clientInfo, aDedicated,
                aRequireUnreliable, aCongestionControl, std::move(aProtocols),
                std::move(aHeaders), std::move(aServerCertHashes),
                aAnticipatedConcurrentIncomingUnidirectionalStreams,
@@ -761,14 +760,14 @@ bool BackgroundParentImpl::DeallocPCamerasParent(
   return true;
 }
 
-auto BackgroundParentImpl::AllocPUDPSocketParent(
-    const Maybe<PrincipalInfo>& /* unused */, const nsACString& /* unused */)
+auto BackgroundParentImpl::AllocPUDPSocketParent(nsIPrincipal* /* unused */,
+                                                 const nsACString& /* unused */)
     -> already_AddRefed<PUDPSocketParent> {
   return do_AddRef(new UDPSocketParent(this));
 }
 
 mozilla::ipc::IPCResult BackgroundParentImpl::RecvPUDPSocketConstructor(
-    PUDPSocketParent* aActor, const Maybe<PrincipalInfo>& aOptionalPrincipal,
+    PUDPSocketParent* aActor, nsIPrincipal* aPrincipal,
     const nsACString& aFilter) {
   AssertIsInMainProcess();
   AssertIsOnBackgroundThread();
@@ -777,7 +776,7 @@ mozilla::ipc::IPCResult BackgroundParentImpl::RecvPUDPSocketConstructor(
     return IPC_FAIL(this, "udp socket not enabled");
   }
 
-  if (aOptionalPrincipal.isSome()) {
+  if (aPrincipal) {
     // Support for checking principals (for non-mtransport use) will be handled
     // in bug 1167039
     return IPC_FAIL_NO_REASON(this);
@@ -803,8 +802,8 @@ mozilla::ipc::IPCResult BackgroundParentImpl::RecvPUDPSocketConstructor(
 
 mozilla::dom::PBroadcastChannelParent*
 BackgroundParentImpl::AllocPBroadcastChannelParent(
-    const PrincipalInfo& /*aPrincipalInfo*/, const nsACString& aOrigin,
-    const nsAString& aChannel) {
+    Tainted<NotNull<RefPtr<nsIPrincipal>>>& /*aPrincipal*/,
+    const nsACString& aOrigin, const nsAString& aChannel) {
   AssertIsInMainProcess();
   AssertIsOnBackgroundThread();
 
@@ -823,23 +822,20 @@ BackgroundParentImpl::AllocPBroadcastChannelParent(
 }
 
 mozilla::ipc::IPCResult BackgroundParentImpl::RecvPBroadcastChannelConstructor(
-    PBroadcastChannelParent* /*actor*/, const PrincipalInfo& aPrincipalInfo,
+    PBroadcastChannelParent* /*actor*/,
+    Tainted<NotNull<RefPtr<nsIPrincipal>>>&& aPrincipal,
     const nsACString& aOrigin, const nsAString& /*aChannel*/) {
   AssertIsInMainProcess();
   AssertIsOnBackgroundThread();
 
-  auto principalOrErr = PrincipalInfoToPrincipal(aPrincipalInfo);
-  if (NS_WARN_IF(principalOrErr.isErr())) {
-    return IPC_FAIL(this, "PrincipalInfoToPrincipal failed");
-  }
-  nsCOMPtr<nsIPrincipal> principal = principalOrErr.unwrap();
-
-  if (!BackgroundParent::ValidatePrincipal(this, principal)) {
-    return IPC_FAIL(this, "Invalid principal for BroadcastChannel");
+  auto principal = BackgroundParent::ValidatePrincipal(this, aPrincipal);
+  if (!principal) {
+    return ContentParent::PrincipalValidationIpcFail(aPrincipal, this,
+                                                     "PBroadcastChannel");
   }
 
   nsAutoCString origin;
-  if (NS_FAILED(principal->GetOrigin(origin))) {
+  if (NS_FAILED((*principal)->GetOrigin(origin))) {
     return IPC_FAIL(this, "principal::GetOrigin failed");
   }
 
@@ -1276,8 +1272,8 @@ mozilla::ipc::IPCResult BackgroundParentImpl::RecvCreateMLSTransaction(
 
   // Dispatch the task to the MLS task queue
   sMLSTaskQueue->Dispatch(NS_NewRunnableFunction(
-      "CreateMLSTransactionRunnable",
-      [endpoint = std::move(aEndpoint), file, principal]() mutable {
+      "CreateMLSTransactionRunnable", [endpoint = std::move(aEndpoint), file,
+                                       principal = *principal]() mutable {
         // Create the mls directory if it doesn't exist
         nsresult rv =
             mozilla::dom::MLSTransactionParent::CreateDirectoryIfNotExists(
@@ -1289,7 +1285,7 @@ mozilla::ipc::IPCResult BackgroundParentImpl::RecvCreateMLSTransaction(
         // Construct the database's full path
         nsAutoCString databasePath;
         rv = mozilla::dom::MLSTransactionParent::ConstructDatabaseFullPath(
-            file, *principal, databasePath);
+            file, principal, databasePath);
         if (NS_WARN_IF(NS_FAILED(rv))) {
           return;
         }
@@ -1314,12 +1310,14 @@ mozilla::ipc::IPCResult BackgroundParentImpl::RecvPClientManagerConstructor(
 }
 
 IPCResult BackgroundParentImpl::RecvStorageActivity(
-    const PrincipalInfo& aPrincipalInfo) {
-  if (!BackgroundParent::ValidatePrincipalInfo(this, aPrincipalInfo)) {
-    return IPC_FAIL(this, "Invalid principalInfo for StorageActivity");
+    Tainted<NotNull<RefPtr<nsIPrincipal>>>&& aPrincipal) {
+  auto principal = BackgroundParent::ValidatePrincipal(this, aPrincipal);
+  if (!principal) {
+    return ContentParent::PrincipalValidationIpcFail(aPrincipal, this,
+                                                     "StorageActivity");
   }
 
-  dom::StorageActivityService::SendActivity(aPrincipalInfo);
+  dom::StorageActivityService::SendActivity(*principal);
   return IPC_OK();
 }
 
@@ -1364,7 +1362,7 @@ BackgroundParentImpl::RecvPServiceWorkerContainerConstructor(
 
 already_AddRefed<PServiceWorkerRegistrationParent>
 BackgroundParentImpl::AllocPServiceWorkerRegistrationParent(
-    const IPCServiceWorkerRegistrationDescriptor&, const IPCClientInfo&) {
+    const IPCServiceWorkerRegistrationDescriptor&, Tainted<IPCClientInfo>&) {
   return MakeAndAddRef<mozilla::dom::ServiceWorkerRegistrationParent>();
 }
 
@@ -1372,19 +1370,19 @@ mozilla::ipc::IPCResult
 BackgroundParentImpl::RecvPServiceWorkerRegistrationConstructor(
     PServiceWorkerRegistrationParent* aActor,
     const IPCServiceWorkerRegistrationDescriptor& aDescriptor,
-    const IPCClientInfo& aForClient) {
+    Tainted<IPCClientInfo>&& aForClient) {
   if (!BackgroundParent::ValidatePrincipalInfo(this,
                                                aDescriptor.principalInfo())) {
     return IPC_FAIL(this, "Invalid principal for PServiceWorkerRegistration");
   }
 
-  if (!dom::ClientIsValidPrincipalInfo(
-          aForClient.principalInfo(),
-          BackgroundParent::GetLoadedOrigins(this))) {
+  Maybe<IPCClientInfo&> forClient = dom::ValidateClientInfo(
+      aForClient, BackgroundParent::GetLoadedOrigins(this));
+  if (!forClient) {
     return IPC_FAIL(this, "Invalid ClientInfo for PServiceWorkerRegistration");
   }
 
-  dom::InitServiceWorkerRegistrationParent(aActor, aDescriptor, aForClient);
+  dom::InitServiceWorkerRegistrationParent(aActor, aDescriptor, *forClient);
   return IPC_OK();
 }
 

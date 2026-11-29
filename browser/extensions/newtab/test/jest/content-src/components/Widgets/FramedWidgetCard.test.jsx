@@ -527,7 +527,10 @@ describe("<FramedWidgetCard>", () => {
         menu.querySelector("panel-item[data-l10n-id='tally-wallpapers']")
       );
 
-      expect(dispatch).toHaveBeenCalledWith({ type: at.SHOW_PERSONALIZE });
+      expect(dispatch).toHaveBeenCalledWith({
+        type: at.SHOW_PERSONALIZE,
+        data: { source: "extension_widget" },
+      });
       expect(findUserEvent(dispatch, "wallpapers").data).toMatchObject({
         widget_name: "extension_widget",
         widget_source: "context_menu",
@@ -577,6 +580,30 @@ describe("<FramedWidgetCard>", () => {
       setView(store, "week");
 
       expect(card.querySelector(".widget-error")).not.toBeNull();
+    });
+
+    it("loads the latest choice once a page that rendered hidden is shown", () => {
+      const setVisibility = value => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value,
+        });
+        fireEvent(document, new Event("visibilitychange"));
+      };
+      try {
+        setVisibility("hidden");
+        const { card, store } = renderCard({ menu: MENU });
+        expect(card).not.toHaveAttribute("src");
+
+        setView(store, "week");
+        setVisibility("visible");
+        expect(card).toHaveAttribute(
+          "src",
+          "moz-extension://uuid/widget.html#view=week"
+        );
+      } finally {
+        setVisibility("visible");
+      }
     });
 
     it("loads a new document normally", () => {

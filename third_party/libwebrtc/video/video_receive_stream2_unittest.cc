@@ -60,6 +60,7 @@
 #include "modules/video_coding/nack_requester.h"
 #include "rtc_base/logging.h"
 #include "system_wrappers/include/clock.h"
+#include "system_wrappers/include/metrics.h"
 #include "test/create_test_environment.h"
 #include "test/fake_decoder.h"
 #include "test/fake_encoded_frame.h"
@@ -186,13 +187,6 @@ Timestamp ReceiveTimeForFrame(int id) {
 
 }  // namespace
 
-class DummySinkValidator : public RtpSinkValidator {
- public:
-  void OnSinkAdded(RtpPacketSinkInterface* sink) override {}
-  void OnSinkRemoved(RtpPacketSinkInterface* sink) override {}
-  bool IsValidSink(RtpPacketSinkInterface* sink) const override { return true; }
-};
-
 class VideoReceiveStream2Test : public ::testing::TestWithParam<bool> {
  public:
   auto DefaultDecodeAction() {
@@ -210,9 +204,7 @@ class VideoReceiveStream2Test : public ::testing::TestWithParam<bool> {
         call_stats_(&env_.clock(), time_controller_.GetMainThread()),
         fake_renderer_(&time_controller_),
         fake_call_(env_),
-        rtp_stream_receiver_controller_(time_controller_.GetMainThread(),
-                                        time_controller_.GetMainThread(),
-                                        &dummy_validator_),
+        rtp_stream_receiver_controller_(time_controller_.GetMainThread()),
         fake_metronome_(TimeDelta::Millis(16)),
         decode_sync_(&env_.clock(),
                      &fake_metronome_,
@@ -313,7 +305,6 @@ class VideoReceiveStream2Test : public ::testing::TestWithParam<bool> {
   MockTransport mock_transport_;
   test::RtcpPacketParser rtcp_packet_parser_;
   PacketRouter packet_router_;
-  DummySinkValidator dummy_validator_;
   RtpStreamReceiverController rtp_stream_receiver_controller_;
   std::unique_ptr<internal::VideoReceiveStream2> video_receive_stream_;
   VCMTiming* timing_;
@@ -547,6 +538,7 @@ TEST_P(VideoReceiveStream2Test, UseLowLatencyRenderingSetFromPlayoutDelay) {
 }
 
 TEST_P(VideoReceiveStream2Test, MaxCompositionDelaySetFromMaxPlayoutDelay) {
+  metrics::Reset();
   // The max composition delay is dependent on the number of frames in the
   // pre-decode queue. It's therefore important to advance the time as the test
   // runs to get the correct expectations of max_composition_delay_in_frames.
@@ -606,6 +598,11 @@ TEST_P(VideoReceiveStream2Test, MaxCompositionDelaySetFromMaxPlayoutDelay) {
   video_receive_stream_->OnCompleteFrame(std::move(test_frame3));
   EXPECT_THAT(timing_->RenderParameters().max_composition_delay_in_frames,
               Optional(kExpectedMaxCompositionDelayInFrames));
+
+  video_receive_stream_->Stop();
+  // All 4 modes (1 | 2 | 8 | 4 = 15) were used during the session.
+  EXPECT_METRIC_EQ(1, metrics::NumSamples("WebRTC.Video.PlayoutDelayMode"));
+  EXPECT_METRIC_EQ(1, metrics::NumEvents("WebRTC.Video.PlayoutDelayMode", 15));
 }
 
 TEST_P(VideoReceiveStream2Test, LazyDecoderCreation) {

@@ -214,6 +214,12 @@ class nsHttpChannel final : public HttpBaseChannel,
   void SetWarningReporter(HttpChannelSecurityWarningReporter* aReporter);
   HttpChannelSecurityWarningReporter* GetWarningReporter();
 
+  // Overrides when the cached response became available, for callers that
+  // waited on it before AsyncOpen (e.g. DocumentLoadListener waiting for an
+  // in-flight speculation-rules prefetch). Cleared if the load goes to the
+  // network.
+  void SetCacheReadStart(TimeStamp aTime) { mCacheReadStart = aTime; }
+
   enum class SnifferType { Media, Image };
   void DisableIsOpaqueResponseAllowedAfterSniffCheck(SnifferType aType);
 
@@ -224,6 +230,13 @@ class nsHttpChannel final : public HttpBaseChannel,
   const nsACString& GetLNAPromptAction() const { return mLNAPromptAction; }
 
   void AsyncOpenFinal(TimeStamp aTimeStamp);
+
+  // For a navigation activated from a speculation-rules prefetch record:
+  // read the response from the cache entry stored under aURI (the one the
+  // record holds) instead of looking up the request URI, which could pick a
+  // different No-Vary-Search-equivalent entry. Must be called before
+  // AsyncOpen().
+  nsresult SetNavigationalPrefetchCacheURI(nsIURI* aURI);
 
   [[nodiscard]] nsresult OpenCacheEntry(bool isHttps);
   [[nodiscard]] nsresult OpenCacheEntryInternal(bool isHttps);
@@ -276,8 +289,6 @@ class nsHttpChannel final : public HttpBaseChannel,
   // Return true if the latest ODA is invoked by mCachePump.
   // Should only be called on the same thread as ODA.
   bool IsReadingFromCache() const { return mIsReadingFromCache; }
-
-  base::ProcessId ProcessId();
 
   using ChildEndpointPromise =
       MozPromise<mozilla::ipc::Endpoint<extensions::PStreamFilterChild>, bool,
@@ -396,7 +407,8 @@ class nsHttpChannel final : public HttpBaseChannel,
   [[nodiscard]] nsresult AsyncProcessRedirection(uint32_t redirectType);
   [[nodiscard]] nsresult ContinueProcessRedirection(nsresult);
   [[nodiscard]] nsresult ContinueProcessRedirectionAfterFallback(nsresult);
-  [[nodiscard]] nsresult ProcessFailedProxyConnect(uint32_t httpStatus);
+  [[nodiscard]] nsresult ProcessFailedProxyConnect(uint32_t httpStatus,
+                                                   nsresult aStatus = NS_OK);
   void HandleAsyncAbort();
   [[nodiscard]] nsresult EnsureAssocReq();
   void ProcessSSLInformation();
@@ -443,6 +455,10 @@ class nsHttpChannel final : public HttpBaseChannel,
   void UpdateInhibitPersistentCachingFlag();
   bool ParseDictionary(nsICacheEntry* aEntry, nsHttpResponseHead* aResponseHead,
                        bool aModified);
+  // RFC 9842 section 9.3: dictionaries may only be registered from, and used
+  // for, responses that are readable by the requesting context.
+  // aCheckResponse also runs the CORS check on the received response.
+  bool IsReadableForDictionaries(bool aCheckResponse);
   [[nodiscard]] nsresult AddCacheEntryHeaders(nsICacheEntry* entry,
                                               bool aModified);
   [[nodiscard]] nsresult UpdateCacheEntryHeaders(nsICacheEntry* entry,
@@ -647,10 +663,17 @@ class nsHttpChannel final : public HttpBaseChannel,
   nsCOMPtr<nsICacheEntry> mORBValidationCacheEntry;
 
   nsCOMPtr<nsIURI> mCacheEntryURI;
+  nsCOMPtr<nsIURI> mNavigationalPrefetchCacheURI;
   nsCString mCacheIdExtension;
 
   // We must close mCacheInputStream explicitly to avoid leaks.
   AutoClose<nsIInputStream> mCacheInputStream;
+  // Alt-data stream opened, and validated, by OpenCacheInputStream() for
+  // SERIALIZE delivery.  Holding it open prevents the alt-data from being
+  // replaced before it is handed to the consumer.  Ownership moves to the
+  // first caller of GetAlternativeDataInputStream(), so the channel does not
+  // block later alt-data writes by keeping it open.
+  nsCOMPtr<nsIInputStream> mAltDataInputStream;
   RefPtr<nsInputStreamPump> mCachePump;
   UniquePtr<nsHttpResponseHead> mCachedResponseHead;
   nsCOMPtr<nsITransportSecurityInfo> mCachedSecurityInfo;
@@ -879,10 +902,12 @@ class nsHttpChannel final : public HttpBaseChannel,
   // cache entry callback never arrives we give up and race to the network.
   nsCOMPtr<nsITimer> mCacheWaitTimer;
   // Serializes OnCacheEntryCheck, which the cache may run on its I/O thread,
-  // with the main-thread backstop timeout.  OnCacheEntryCheck holds it for its
-  // whole run, so the timeout either fires before the check (which then sees
-  // mCacheWaitTimedOut and declines) or after it has completely armed the
-  // cached state (which the timeout then discards); never in between.
+  // with the main-thread backstop timeout and cancel.  OnCacheEntryCheck holds
+  // it for its whole run, so the timeout either fires before the check (which
+  // then sees mCacheWaitTimedOut and declines) or after it has completely armed
+  // the cached state (which the timeout then discards); never in between.
+  // Likewise a cancel sets mCanceled under it, so no check writes the cached
+  // state while the abort path reads it.
   Mutex mCacheWaitLock{"nsHttpChannel::mCacheWaitLock"};
   // Set once the cache-wait backstop has fired and we've forced the network,
   // so a late OnCacheEntryCheck or OnCacheEntryAvailable callback is declined.

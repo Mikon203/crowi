@@ -121,6 +121,23 @@ void MacroAssembler::PopRegs(const Regs&... regs) {
 // Indirect call/jump targets.
 
 CodeOffset MacroAssembler::indirectTarget(TargetKind kind) {
+#if defined(JS_HW_INDIRECT_TARGETS) && defined(JS_CODEGEN_ARM64)
+  BufferOffset offset;
+  switch (kind) {
+    case TargetKind::None:
+      break;
+    case TargetKind::Call:
+      offset = hint(vixl::BTI_c);
+      break;
+    case TargetKind::Jump:
+      offset = hint(vixl::BTI_j);
+      break;
+  }
+
+  if (offset.assigned()) {
+    return CodeOffset(offset.getOffset());
+  }
+#endif
   return CodeOffset(currentOffset());
 }
 
@@ -474,10 +491,13 @@ void MacroAssembler::moveValue(const ConstantOrRegister& src,
 // ===============================================================
 // Copy instructions
 
-void MacroAssembler::copy64(const Address& src, const Address& dest,
-                            Register scratch) {
+template <typename T>
+void MacroAssembler::copy64(const T& src, const T& dest, Register scratch) {
 #if JS_BITS_PER_WORD == 32
   MOZ_RELEASE_ASSERT(src.base != scratch && dest.base != scratch);
+  if constexpr (std::is_base_of_v<BaseIndex, T>) {
+    MOZ_RELEASE_ASSERT(src.index != scratch && dest.index != scratch);
+  }
   load32(LowWord(src), scratch);
   store32(scratch, LowWord(dest));
   load32(HighWord(src), scratch);
@@ -961,6 +981,7 @@ void MacroAssembler::branchFloat32NotInUInt64Range(Address src, Register temp,
 
 // ========================================================================
 // Canonicalization primitives.
+#ifndef JS_CODEGEN_RISCV64
 void MacroAssembler::canonicalizeFloatNaN(FloatRegister reg) {
   Label notNaN;
   branchFloat(DoubleOrdered, reg, reg, &notNaN);
@@ -974,6 +995,7 @@ void MacroAssembler::canonicalizeDoubleNaN(FloatRegister reg) {
   loadConstantDouble(JS::GenericNaN(), reg);
   bind(&notNaN);
 }
+#endif  // !JS_CODEGEN_RISCV64
 
 void MacroAssembler::canonicalizeDoubleZero(FloatRegister reg,
                                             FloatRegister scratch) {
@@ -1177,15 +1199,15 @@ void MacroAssembler::lookupMFBT(Register hashTable, Register hashCode,
   match();
   bind(&primaryCollision);
 
-  // Otherwise, we've had a collision. Double-hash.
-  Register hash2 = scratch4;
+  // Otherwise, we've had a collision. Probe.
+  Register stride = scratch4;
   Register sizeMask = scratch3;
-  computeHash2MFBT<Table>(hashTable, hashCode, hash2, sizeMask, scratch);
+  initProbeSequenceMFBT<Table>(hashTable, stride, sizeMask);
 
   Label loop;
   bind(&loop);
 
-  applyDoubleHashMFBT(hash1, hash2, sizeMask);
+  nextProbeMFBT(hash1, stride, sizeMask);
   checkForMatchMFBT<Table>(hashTable, hash1, hashCode, scratch, scratch2,
                            missing, &loop);
   match();

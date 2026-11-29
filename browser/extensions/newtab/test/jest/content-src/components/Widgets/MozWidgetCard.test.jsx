@@ -159,14 +159,14 @@ describe("<MozWidgetCard>", () => {
     ]);
   });
 
-  it("writes the size pref and records change_size", () => {
+  it("sets the size through its feed and records change_size", () => {
     const { dispatch, menu } = renderCard();
     fireEvent.click(menu.querySelector("panel-item[data-size='large']"));
 
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: at.SET_PREF,
-        data: { name: ENTRY.sizePref, value: "large" },
+        type: at.WIDGETS_EXTENSIONS_SET,
+        data: { id: ENTRY.extensionID, size: "large" },
       })
     );
     expect(findUserEvent(dispatch, "change_size").data).toMatchObject({
@@ -419,13 +419,13 @@ describe("<MozWidgetCard>", () => {
 
     it("uses the entry's own message when it has one", () => {
       const { card } = renderCard({
-        errorL10nId: "newtab-stocks-error-not-available",
+        errorL10nId: "newtab-test-widget-error",
       });
       reportError(card);
 
       expect(card.querySelector(".widget-error-text")).toHaveAttribute(
         "data-l10n-id",
-        "newtab-stocks-error-not-available"
+        "newtab-test-widget-error"
       );
     });
 

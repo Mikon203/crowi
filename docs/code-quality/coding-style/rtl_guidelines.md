@@ -26,6 +26,14 @@ specifically for RTL, it's usually better to use CSS [Logical Properties](https:
 which provide the ability to control layout through logical, rather than
 physical mappings.
 
+Firefox's UI doesn't support vertical writing modes, so only the inline
+axis needs logical properties. Physical block-axis properties, such as
+`width`, `height`, `top`, `bottom`, `margin-top` and `padding-bottom`, are
+fine. Logical block-axis properties are still useful as shorthands when
+the top and bottom values match, as in `padding-block: 4px`, and they read
+more consistently beside inline-axis ones, as in
+`margin-block: 2px; margin-inline-start: 8px`.
+
 ```{eval-rst}
 +---------------------------------------------------------+--------------------------------------------------+
 | Do                                                      | Don't do                                         |
@@ -74,6 +82,12 @@ icon on the right:
   background-position-x: right 7px;
 }
 ```
+
+While a tab's content area keeps its scrollbar on the right in RTL, an
+overflow scrollbar in the UI shows on the left.
+
+Stylelint's `csstools/use-logical` rule reports physical properties only in
+New Tab code; bug 1996168 tracks enabling it elsewhere.
 
 :::{warning}
 It may be inappropriate to use logical properties when embedding LTR
@@ -303,6 +317,27 @@ text in RTL layout.
 
 This shouldn't be an issue when using an actual RTL build or language pack.
 :::
+
+Setting `dir="rtl"` on the root element of a chrome document doesn't
+replace the `bidi` locale. The `:-moz-locale-dir()` pseudo-class matches
+the document's locale direction, which follows the app locale and
+`intl.l10n.pseudo` unless the root element has a `localedir="ltr"` or
+`localedir="rtl"` attribute. After a `dir` flip, `:dir(rtl)` rules match
+but `:-moz-locale-dir(rtl)` rules don't, so the page shows a mix of LTR and
+RTL styling.
+
+`:dir()` follows the `dir` attribute. Fluent sets it on the root of an HTML
+chrome document, such as `browser.xhtml`, from the app locale, but sets only
+`localedir` on a XUL root, so `:dir(rtl)` never matches in a XUL window.
+Setting `direction: rtl` in CSS makes neither pseudo-class match, so a test
+that flips direction that way doesn't reproduce what an RTL locale shows.
+
+An element with `dir="auto"`, a `<bdi>` element and text under
+`unicode-bidi: plaintext` take their direction from their own text
+rather than from the UI (see [Auto-directionality](#auto-directionality)).
+Test them with text in the opposite direction to the UI as well: RTL
+text such as Hebrew in an LTR UI, and LTR text such as English in an
+RTL UI.
 
 ### How to spot RTL-related issues
 

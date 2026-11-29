@@ -13,7 +13,7 @@ import mozpack.path as mozpath
 
 from mozbuild.backend.base import BuildBackend
 from mozbuild.dirutils import mkdir
-from mozbuild.frontend.context import ObjDirPath
+from mozbuild.frontend.context import ObjDirPath, Path
 from mozbuild.frontend.data import (
     BaseProgram,
     BaseRustLibrary,
@@ -28,9 +28,12 @@ from mozbuild.frontend.data import (
     HostSources,
     IPDLCollection,
     JsShellArchive,
+    MacOSBundle,
+    Program,
     RustTests,
     SandboxedWasmLibrary,
     SharedLibrary,
+    SimpleProgram,
     Sources,
     StaticLibrary,
     UnifiedSources,
@@ -157,6 +160,52 @@ def chrome_manifest_contents(entries):
         yield target, "".join(f"{line}\n" for line in sorted(lines))
 
 
+def macos_bundle_spec(obj, topobjdir):
+    context = obj._context
+    spec = obj.bundle
+
+    resolved = {
+        "bundle": Path(context, spec["bundle"]).full_path,
+        "lproj": spec["lproj"],
+        "binaries": [],
+        "extra_files": [],
+        "moves": [list(m) for m in spec["moves"]],
+        "pkginfo": spec["pkginfo"],
+        "copies": [Path(context, c).full_path for c in spec["copies"]],
+    }
+    inputs = []
+    if spec["skeleton"]:
+        resolved["skeleton"] = Path(context, spec["skeleton"]).full_path
+    for key in ("info_plist", "strings"):
+        if value := spec[key]:
+            path = Path(context, value)
+            resolved[key] = path.full_path
+            inputs.append(path)
+    for key in ("binaries", "extra_files"):
+        for source, dest in spec[key]:
+            path = Path(context, source)
+            resolved[key].append([path.full_path, dest])
+            inputs.append(path)
+    if spec["stage"]:
+        resolved["stage"] = Path(context, spec["stage"]).full_path
+        macos_files = Path(context, spec["macos_files"])
+        macos_copy_files = Path(context, spec["macos_copy_files"])
+        resolved["macos_files"] = macos_files.full_path
+        resolved["macos_copy_files"] = macos_copy_files.full_path
+        inputs.append(macos_files)
+        inputs.append(macos_copy_files)
+
+    # Bundles in one directory can share a basename (the same `.app` built
+    # into different locations), so key the spec on the objdir-relative path.
+    spec_id = (
+        mozpath
+        .relpath(resolved["bundle"], topobjdir)
+        .replace("/", "_")
+        .replace(" ", "")
+    )
+    return resolved, inputs, f"{spec_id}.bundle.json"
+
+
 class XPIDLManager:
     """Helps manage XPCOM IDLs in the context of the build system."""
 
@@ -190,7 +239,7 @@ class XPIDLManager:
             basename = mozpath.basename(idl.full_path)
 
             if basename in self._idls:
-                raise Exception("IDL already registered: %s" % basename)
+                raise Exception(f"IDL already registered: {basename}")
             self._idls.add(basename)
 
         self.modules[module.name].add_idls(module.idl_files)
@@ -221,12 +270,15 @@ class CommonBackend(BuildBackend):
         self._generated_sources = set()
         self._l10n_manifest_data = []
         self._licenses = LicenseCollection()
+        self._traversed_dirs = set()
         self._xpi_archives = []
         self._computed_flags = defaultdict(list)
         # Collect Rust edges until all per directory flags are available.
         self._rust_libraries_for_spec = []
         self._rust_programs_for_spec = defaultdict(list)
         self._rust_tests_for_spec = []
+        self._macos_bundles = []
+        self._macos_bundle_specs = {}
 
     def _computed_flag_list(self, relobjdir, var, exclude=()):
         """Return all values for a computed flag in one directory, without the
@@ -272,6 +324,7 @@ class CommonBackend(BuildBackend):
         first = programs[0]
         objdir = mozpath.normsep(first.objdir)
         rustc_flags = ()
+        inputs = ()
         # Windows programs link a version resource generated in the object
         # directory.
         if (
@@ -279,11 +332,13 @@ class CommonBackend(BuildBackend):
             and self.environment.substs.get("MOZ_WIDGET_TOOLKIT") == "windows"
         ):
             rustc_flags = ("-C", f"link-arg={objdir}/module.res")
+            inputs = (mozpath.join(first.relobjdir, "module.res"),)
         return CargoCommand(
             kind=kind,
             manifest_path=mozpath.normsep(first.cargo_file),
             names=tuple(program.name for program in programs),
             outputs=tuple(mozpath.normsep(program.location) for program in programs),
+            inputs=inputs,
             features=first.features or (),
             cargo_profile_suffix=profile_suffix,
             working_directory=objdir,
@@ -295,17 +350,19 @@ class CommonBackend(BuildBackend):
         """Build a Cargo test command using the directory's Cargo profile."""
         rustflags = ()
         substs = self.environment.substs
-        # Test executables load shared libraries from dist/bin. Other platforms
-        # use an rpath, while Windows stages the libraries next to the test
-        # binaries.
+        # Test executables load shared libraries from dist/bin. Outside Windows
+        # they use an rpath, and on Linux and Windows `compose_env` also adds
+        # dist/bin to the library search path.
         if substs.get("OS_TARGET") != "WINNT":
             dist_bin = mozpath.join(self.environment.topobjdir, "dist", "bin")
             rustflags = ("-C", f"link-arg=-Wl,-rpath,{dist_bin}")
         # Some crates reference Gecko or breakpad functions that their tests
-        # never call. `-FORCE:UNRESOLVED` lets every clang-cl test binary link
+        # never call. `-FORCE:UNRESOLVED` lets every Windows test binary link
         # with unresolved symbols, and a test that calls one crashes.
         elif substs.get("CC_TYPE") == "clang-cl":
             rustflags = ("-C", "link-arg=-FORCE:UNRESOLVED")
+        elif substs.get("CC_TYPE") == "clang":  # mingw-clang
+            rustflags = ("-C", "link-arg=-Wl,-Xlink=-force:unresolved")
         return CargoCommand(
             kind="test",
             manifest_path=mozpath.normsep(mozpath.join(tests.srcdir, "Cargo.toml")),
@@ -360,6 +417,8 @@ class CommonBackend(BuildBackend):
 
     def consume_object(self, obj):
         self._configs.add(obj.config)
+        if relsrcdir := getattr(obj, "relsrcdir", None):
+            self._traversed_dirs.add(relsrcdir)
 
         # A duplicate id is only detectable once a second moz.build has been
         # read, so unlike the rest of the license validation this cannot happen
@@ -428,6 +487,20 @@ class CommonBackend(BuildBackend):
 
         elif isinstance(obj, RustTests):
             self._rust_tests_for_spec.append(obj)
+            return False
+
+        elif isinstance(obj, MacOSBundle):
+            self._macos_bundle_specs[obj] = macos_bundle_spec(
+                obj, self.environment.topobjdir
+            )
+            spec, _, spec_name = self._macos_bundle_specs[obj]
+            spec_path = mozpath.normsep(mozpath.join(obj.objdir, spec_name))
+            with self._write_file(spec_path) as fh:
+                json.dump(spec, fh, sort_keys=True, indent=2)
+            self._macos_bundles.append({
+                "spec": spec_path,
+                "stage": bool(obj.bundle["stage"]),
+            })
             return False
 
         elif isinstance(obj, BaseProgram):
@@ -511,6 +584,11 @@ class CommonBackend(BuildBackend):
             json.dump(
                 {"licenses": self._licenses.records()}, fh, sort_keys=True, indent=2
             )
+        # The directories this configuration traverses, for the SBOM to tell a
+        # vendored library another platform builds from one this one does.
+        path = mozpath.join(self.environment.topobjdir, "sbom-inputs.json")
+        with self._write_file(path) as fh:
+            json.dump({"directories": sorted(self._traversed_dirs)}, fh, indent=2)
 
     def consume_finished(self):
         if len(self._idl_manager.modules):
@@ -557,6 +635,14 @@ class CommonBackend(BuildBackend):
 
         with self._write_file(mozpath.join(topobjdir, "rust-tests.json")) as fh:
             json.dump({"crates": sorted(test_crates)}, fh, sort_keys=True, indent=2)
+
+        with self._write_file(mozpath.join(topobjdir, "macos-bundles.json")) as fh:
+            json.dump(
+                {"bundles": sorted(self._macos_bundles, key=itemgetter("spec"))},
+                fh,
+                sort_keys=True,
+                indent=2,
+            )
 
     def _expand_libs(self, input_bin):
         os_libs = []
@@ -614,6 +700,25 @@ class CommonBackend(BuildBackend):
             if lib not in seen_libs:
                 seen_libs.add(lib)
                 os_libs.append(lib)
+
+        # We have to link any Rust libraries after all intermediate static
+        # libraries have been listed to ensure that the Rust libraries are
+        # searched after the C/C++ objects that might reference Rust symbols.
+        rust_libs = [l for l in static_libs if isinstance(l, BaseRustLibrary)]
+        static_libs = [l for l in static_libs if not isinstance(l, BaseRustLibrary)]
+        # Rust's compiler_builtins defines weak fmod, floor, ceil and other
+        # libm functions on all targets but Windows and Apple. Linking libm
+        # before the Rust libraries keeps calls from C/C++ code bound to
+        # libm's versions. Where compiler_builtins lacks them, moving -lm
+        # forward changes nothing. The flag is the only string in the list.
+        if (
+            rust_libs
+            and isinstance(input_bin, (Program, SimpleProgram, SharedLibrary))
+            and input_bin.KIND == "target"
+            and "-lm" in os_libs
+        ):
+            static_libs.append("-lm")
+        static_libs += rust_libs
 
         return (objs, shared_libs, os_libs, static_libs)
 
@@ -683,9 +788,9 @@ class CommonBackend(BuildBackend):
         self._handle_generated_sources(
             itertools.chain.from_iterable(
                 (
-                    mozpath.join(include_dir, "%s.h" % stem),
-                    mozpath.join(bindings_rt_dir, "%s.rs" % stem),
-                    mozpath.join(bindings_bt_dir, "%s.rs" % stem),
+                    mozpath.join(include_dir, f"{stem}.h"),
+                    mozpath.join(bindings_rt_dir, f"{stem}.rs"),
+                    mozpath.join(bindings_bt_dir, f"{stem}.rs"),
                 )
                 for stem in self._idl_manager.idl_stems()
             )

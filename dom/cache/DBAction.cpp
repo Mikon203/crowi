@@ -84,20 +84,19 @@ void DBAction::RunOnTarget(
 
   // If there is no previous Action, then we must open one.
   if (!conn) {
-    QM_TRY_UNWRAP(conn,
-                  OpenConnection(*aDirectoryMetadata, *dbDir, aMaybeCipherKey),
-                  QM_VOID, resolveErr);
-    MOZ_DIAGNOSTIC_ASSERT(conn);
+    QM_TRY_INSPECT(const auto& rawConn,
+                   OpenConnection(*aDirectoryMetadata, *dbDir, aMaybeCipherKey),
+                   QM_VOID, resolveErr);
+    MOZ_DIAGNOSTIC_ASSERT(rawConn);
 
-    // Save this connection in the shared Data object so later Actions can
-    // use it.  This avoids opening a new connection for every Action.
+    // Use our special wrapped connection class. This will let us perform
+    // some clean up operations once the connection is closed.
+    conn = new Connection(rawConn);
+    // Save this connection in the shared Data object so later Actions can use
+    // it. This avoids opening a new connection and running cleanup operations
+    // for every Action.
     if (aOptionalData) {
-      // Since we know this connection will be around for as long as the
-      // Cache is open, use our special wrapped connection class.  This
-      // will let us perform certain operations once the Cache origin
-      // is closed.
-      nsCOMPtr<mozIStorageConnection> wrapped = new Connection(conn);
-      aOptionalData->SetConnection(wrapped);
+      aOptionalData->SetConnection(conn);
     }
   }
 
@@ -138,6 +137,22 @@ void SyncDBAction::RunWithDBOnTarget(
   MOZ_DIAGNOSTIC_ASSERT(aConn);
 
   nsresult rv = RunSyncWithDBOnTarget(aDirectoryMetadata, aDBDir, aConn);
+
+#ifdef MOZ_DIAGNOSTIC_ASSERT_ENABLED
+  // Bug 2086172: every Action scopes its own transaction, so one left open
+  // here means this action's commit failed without a rollback and later
+  // "commits" on this connection are savepoint releases that will be lost.
+  {
+    bool transactionInProgress = false;
+    if (NS_SUCCEEDED(aConn->GetTransactionInProgress(&transactionInProgress)) &&
+        transactionInProgress) {
+      MOZ_CRASH_UNSAFE_PRINTF(
+          "Transaction left open after SyncDBAction: rv=0x%08x",
+          static_cast<uint32_t>(rv));
+    }
+  }
+#endif
+
   aResolver->Resolve(rv);
 }
 

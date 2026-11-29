@@ -81,8 +81,6 @@
 
       # Windows
       'Win (more configs)': {
-        'dummy_audio_file_devices_no_protobuf':
-        'dummy_audio_file_devices_no_protobuf_x86',
         'rtti_no_sctp': 'rtti_no_sctp_no_unicode_win_x86',
         'cxx23': 'use_cxx23_x86',
       },
@@ -196,11 +194,7 @@
       'win_x86_clang_dbg': 'win_clang_debug_bot_x86',
       'win_x86_clang_rel': 'win_clang_release_bot_x86',
       'win_x86_more_configs': {
-        'dummy_audio_file_devices_no_protobuf':
-        'dummy_audio_file_devices_no_protobuf_x86',
         'rtti_no_sctp': 'rtti_no_sctp_no_unicode_win_x86',
-        'disable_trace_events': 'disable_trace_events_x86',
-        'perfetto': 'perfetto_x86',
         'cxx23': 'use_cxx23_x86',
       },
     }
@@ -281,11 +275,6 @@
       'release_bot',
     ],
     'disable_trace_events_x64': ['x64', 'disable_trace_events', 'release_bot'],
-    'disable_trace_events_x86': [
-      'x86',
-      'disable_trace_events',
-      'release_bot',
-    ],
     'dummy_audio_file_devices_no_protobuf_android_arm64': [
       'android',
       'arm64',
@@ -295,12 +284,6 @@
     ],
     'dummy_audio_file_devices_no_protobuf_x64':
     ['debug_bot', 'x64', 'dummy_audio_file_devices', 'no_protobuf'],
-    'dummy_audio_file_devices_no_protobuf_x86': [
-      'debug_bot',
-      'x86',
-      'dummy_audio_file_devices',
-      'no_protobuf',
-    ],
     'ios_debug_bot_arm64': [
       'ios',
       'ios_simulator',
@@ -348,8 +331,13 @@
       'release_bot',
     ],
     'perfetto_x64': ['x64', 'perfetto', 'release_bot'],
-    'perfetto_x86': ['x86', 'perfetto', 'release_bot'],
-    'pure_release_bot_arm64': ['openh264', 'pure_release_bot', 'arm64', 'h265'],
+    'pure_release_bot_arm64': [
+      'openh264',
+      'pure_release_bot',
+      'no_symbols',
+      'arm64',
+      'h265',
+    ],
     'pure_release_bot_x64': ['openh264', 'pure_release_bot', 'x64', 'h265'],
     'pure_release_bot_x86': ['openh264', 'pure_release_bot', 'x86', 'h265'],
     'release_bot_arm': ['openh264', 'release_bot', 'arm', 'h265'],
@@ -398,7 +386,6 @@
     'win_asan_clang_release_bot_x64': [
       'asan',
       'clang',
-      'full_symbols',
       'openh264',
       'pure_release_bot',
       'x64',
@@ -422,6 +409,7 @@
       'clang',
       'openh264',
       'pure_release_bot',
+      'no_symbols',
       'x64',
       'h265',
     ],
@@ -490,9 +478,6 @@
     'fuchsia': {
       'gn_args': 'target_os="fuchsia"'
     },
-    'full_symbols': {
-      'gn_args': 'symbol_level=2',
-    },
     'h265': {
       'gn_args': 'rtc_use_h265=true',
     },
@@ -539,6 +524,9 @@
     'no_sctp': {
       'gn_args': 'rtc_enable_sctp=false',
     },
+    'no_symbols': {
+      'gn_args': 'symbol_level=0',
+    },
     'openh264': {
       'gn_args': 'ffmpeg_branding="Chrome" rtc_use_h264=true',
     },
@@ -570,11 +558,12 @@
       'mixins': [
         'pure_release_bot',
         'dcheck_always_on',
+        'no_symbols',
         'strict_field_trials',
       ],
     },
     'remoteexec': {
-      'gn_args': 'use_remoteexec=true use_reclient=false use_siso=true',
+      'gn_args': 'use_remoteexec=true use_siso=true',
     },
     'rtc_objc_test_prefix': {
       'gn_args': 'rtc_objc_prefix="RTC_TESTING"',

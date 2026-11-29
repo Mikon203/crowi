@@ -5,9 +5,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useSelector } from "react-redux";
 import { actionCreators as ac, actionTypes as at } from "common/Actions.mjs";
-import { getChosenOption } from "common/WidgetsRegistry.mjs";
+import { getChosenOption, WIDGET_SOURCES } from "common/WidgetsRegistry.mjs";
 import { MozWidgetCard } from "./MozWidgetCard";
 import { useWidgetTelemetry } from "./useWidgetTelemetry";
+import { usePageShown } from "./usePageVisible";
 import { useSizeSubmenu } from "../../lib/utils";
 
 const ERROR_MESSAGE = "widget_error";
@@ -17,7 +18,11 @@ const REASON_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
 
 // The host actions a WidgetMenuItem of type "action" can run.
 const MENU_ACTIONS = {
-  "show-customize": dispatch => dispatch({ type: at.SHOW_PERSONALIZE }),
+  "show-customize": (dispatch, entry) =>
+    dispatch({
+      type: at.SHOW_PERSONALIZE,
+      data: { source: entry.telemetryName },
+    }),
 };
 
 const withoutFragment = url => url.split("#")[0];
@@ -81,10 +86,16 @@ export function FramedWidgetCard(props) {
 
   // The frame keeps the URL it first loaded. A change to only its fragment is
   // passed with location.replace() instead, since changing the frame's URL
-  // would add a session history entry to the tab.
+  // would add a session history entry to the tab. MozWidgetCard loads nothing
+  // until the page is shown, so until then the whole URL can change.
   const cardRef = useRef(null);
+  const pageShown = usePageShown();
   const [loadedSrc, setLoadedSrc] = useState(frameSrc);
-  if (withoutFragment(loadedSrc) !== withoutFragment(frameSrc)) {
+  if (
+    pageShown
+      ? withoutFragment(loadedSrc) !== withoutFragment(frameSrc)
+      : loadedSrc !== frameSrc
+  ) {
     setLoadedSrc(frameSrc);
   }
   const shownSrcRef = useRef(frameSrc);
@@ -160,14 +171,14 @@ export function FramedWidgetCard(props) {
   const handleChoose = (item, value) => {
     setPref(item.pref, value);
     recordUserAction(`change_${item.id}`, {
-      source: "context_menu",
+      source: WIDGET_SOURCES.CONTEXT_MENU,
       value,
     });
   };
 
   const handleAction = item => {
-    MENU_ACTIONS[item.action]?.(dispatch);
-    recordUserAction(item.id, { source: "context_menu" });
+    MENU_ACTIONS[item.action]?.(dispatch, entry);
+    recordUserAction(item.id, { source: WIDGET_SOURCES.CONTEXT_MENU });
   };
 
   // A choice whose option needs more room than the new size switches to the

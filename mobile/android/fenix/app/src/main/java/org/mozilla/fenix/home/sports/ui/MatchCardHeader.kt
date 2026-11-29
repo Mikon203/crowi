@@ -25,6 +25,7 @@ import org.mozilla.fenix.R
 import org.mozilla.fenix.home.sports.Match
 import org.mozilla.fenix.home.sports.MatchStatus
 import org.mozilla.fenix.home.sports.fake.FakeSportsPreview
+import org.mozilla.fenix.home.sports.isLive
 import org.mozilla.fenix.theme.FirefoxTheme
 
 /**
@@ -118,7 +119,7 @@ private class MatchCardHeaderPreviewProvider : PreviewParameterProvider<MatchCar
         sequenceOf(
             MatchCardHeaderPreviewState(
                 label = "Moz Cup",
-                status = MatchStatus.Live(period = "1", clock = "29"),
+                status = MatchStatus.Live(clock = "29"),
             ),
             MatchCardHeaderPreviewState(
                 label = "ABC Championship",
@@ -153,6 +154,7 @@ private fun MatchCardHeaderPreview(
             MatchCardHeader(
                 match =
                     Match(
+                        globalEventId = 1L,
                         date = "Oct 21",
                         time = "2:45 PM",
                         home = FakeSportsPreview.usa,

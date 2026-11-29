@@ -16,6 +16,9 @@ enum class FenixFxAEntryPoint(override val entryName: String) : FxAEntryPoint, P
     /** Manual sign in from the onboarding menu */
     OnboardingManualSignIn("onboarding-manual-sign-in"),
 
+    /** The user accessed the sign in through the onboarding pairing sync card */
+    OnboardingPairing("onboarding-pairing"),
+
     /** User used a deep link to get to firefox accounts authentication */
     DeepLink("deep-link"),
 
@@ -57,6 +60,9 @@ enum class FenixFxAEntryPoint(override val entryName: String) : FxAEntryPoint, P
 
     /** Authenticating with the user journey started from the IP protection settings screen. */
     IPProtectionSettings("vpn_integration_android_settings"),
+
+    /** Authenticating with the user journey started from the IP protection settings screen upsell card. */
+    IPProtectionSettingsUpsell("vpn_integration_android_settings_upsell"),
 
     /**
      * Authenticating with the user journey started from the protection panel (typically accessible from the toolbar

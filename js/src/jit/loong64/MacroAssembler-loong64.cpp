@@ -222,6 +222,7 @@ void MacroAssemblerLOONG64::ma_li(Register dest, CodeLabel* label) {
 
 void MacroAssemblerLOONG64::ma_li(Register dest, ImmWord imm) {
   const int64_t value = imm.value;
+  const uint64_t uvalue = static_cast<uint64_t>(value);
 
   if (is_intN(value, 12)) {
     as_addi_w(dest, zero, value);
@@ -233,10 +234,12 @@ void MacroAssemblerLOONG64::ma_li(Register dest, ImmWord imm) {
     return;
   }
 
-  const uint32_t bits_11_0 = value & 0xfff;
-  const uint32_t bits_31_12 = (value >> 12) & 0xfffff;
-  const uint32_t bits_51_32 = (value >> 32) & 0xfffff;
-  const uint32_t bits_63_52 = (value >> 52) & 0xfff;
+  const uint32_t bits_11_0 = uvalue & 0xfff;
+  const uint32_t bits_31_12 = (uvalue >> 12) & 0xfffff;
+  const uint32_t bits_31_0 = uvalue & 0xffffffff;
+  const uint32_t bits_51_32 = (uvalue >> 32) & 0xfffff;
+  const uint32_t bits_63_52 = (uvalue >> 52) & 0xfff;
+  const uint32_t bits_63_32 = (uvalue >> 32) & 0xffffffff;
 
   // The mnemonics of these imm-generating instructions may be a bit misleading.
   // From
@@ -251,31 +254,37 @@ void MacroAssemblerLOONG64::ma_li(Register dest, ImmWord imm) {
   //
   // These matter when building large numbers.
 
-  if (is_intN(value, 32)) {
-    as_lu12i_w(dest, bits_31_12);
-  } else if (is_uintN(value, 32)) {
-    as_lu12i_w(dest, bits_31_12);
-    as_bstrins_d(dest, zero, 63, 32);
-  } else if (is_intN(value, 52)) {
-    as_lu12i_w(dest, bits_31_12);
-    as_lu32i_d(dest, bits_51_32);
-  } else if (is_uintN(value, 52)) {
-    as_lu12i_w(dest, bits_31_12);
-    as_lu32i_d(dest, bits_51_32);
-    as_bstrins_d(dest, zero, 63, 52);
-  } else if (bits_31_12 == 0 && bits_51_32 == 0) {
+  if (bits_31_12 == 0 && bits_51_32 == 0) {
     as_lu52i_d(dest, zero, bits_63_52);
-  } else if (bits_31_12 != 0 && (((bits_31_12 >> 19) & 1) == 0) &&
-             bits_51_32 == 0) {
-    as_lu12i_w(dest, bits_31_12);
-    as_lu52i_d(dest, dest, bits_63_52);
-  } else {
-    as_lu12i_w(dest, bits_31_12);
-    as_lu32i_d(dest, bits_51_32);
-    as_lu52i_d(dest, dest, bits_63_52);
+    if (bits_11_0 != 0) {
+      as_ori(dest, dest, bits_11_0);
+    }
+    return;
   }
-  if (bits_11_0 != 0) {
-    as_ori(dest, dest, bits_11_0);
+
+  if (bits_31_0 == 0) {
+    const int tzc = std::countr_zero(bits_63_32);
+    // If |tzc >= 20|, then |bits_51_32 == 0|, and we should have returned
+    // already!
+    MOZ_ASSERT(tzc < 20);
+    if (is_intN(static_cast<int32_t>(bits_63_32) >> tzc, 20)) {
+      as_lu12i_w(dest, static_cast<int32_t>(bits_63_32) >> tzc);
+      as_slli_d(dest, dest, tzc + 20);
+      return;
+    }
+  }
+
+  const uint32_t signFill_51_32 =
+      (bits_31_12 & (UINT32_C(1) << 19)) ? 0xfffff : 0;
+  const uint32_t signFill_63_52 =
+      (bits_51_32 & (UINT32_C(1) << 19)) ? 0xfff : 0;
+
+  ma_li(dest, Imm32(static_cast<int32_t>(bits_31_0)));
+  if (bits_51_32 != signFill_51_32) {
+    as_lu32i_d(dest, bits_51_32);
+  }
+  if (bits_63_52 != signFill_63_52) {
+    as_lu52i_d(dest, dest, bits_63_52);
   }
 }
 
@@ -694,7 +703,7 @@ void MacroAssemblerLOONG64::ma_mul_d(Register rd, Register rj, ImmWord imm) {
     const uint64_t uvalue = static_cast<uint64_t>(value);
 
     if (std::has_single_bit(uvalue - 1)) {
-      const int32_t shift = mozilla::FloorLog2(uvalue - 1);
+      const int32_t shift = std::countr_zero(uvalue - 1);
       if (shift < 5) {
         as_alsl_d(rd, rj, rj, shift - 1);
       } else {
@@ -711,12 +720,12 @@ void MacroAssemblerLOONG64::ma_mul_d(Register rd, Register rj, ImmWord imm) {
 
     // Use shift if constant is power of 2.
     if (std::has_single_bit(uvalue)) {
-      as_slli_d(rd, rj, mozilla::FloorLog2(uvalue));
+      as_slli_d(rd, rj, std::countr_zero(uvalue));
       return;
     }
 
     if (std::has_single_bit(uvalue + 1)) {
-      const int32_t shift = mozilla::FloorLog2(uvalue + 1);
+      const int32_t shift = std::countr_zero(uvalue + 1);
 
       UseScratchRegisterScope temps(asMasm());
       Register scratch = rd;
@@ -731,7 +740,7 @@ void MacroAssemblerLOONG64::ma_mul_d(Register rd, Register rj, ImmWord imm) {
     const int32_t shift = mozilla::FloorLog2(uvalue);
     const uint64_t rest = uvalue - (UINT64_C(1) << shift);
     if (std::has_single_bit(rest)) {
-      const int32_t restShift = mozilla::FloorLog2(rest);
+      const int32_t restShift = std::countr_zero(rest);
 
       UseScratchRegisterScope temps(asMasm());
       Register scratch = rd;
@@ -1067,6 +1076,18 @@ Address MacroAssemblerLOONG64Compat::computeScaledAddress(
 
   computeScaledAddress(address, scratch);
   return Address(scratch, address.offset);
+}
+
+Address MacroAssemblerLOONG64Compat::computeAbsoluteAddress(
+    AbsoluteAddress address, UseScratchRegisterScope& temps) {
+  const int64_t value = mozilla::BitwiseCast<int64_t>(address.addr);
+  const int64_t low12 = mozilla::BitwiseCast<int64_t>(
+                            mozilla::BitwiseCast<uint64_t>(value) << 52) >>
+                        52;
+  const Register scratch = temps.Acquire();
+  ma_li(scratch, ImmWord(mozilla::BitwiseCast<uint64_t>(value) -
+                         mozilla::BitwiseCast<uint64_t>(low12)));
+  return Address(scratch, low12);
 }
 
 void MacroAssemblerLOONG64::ma_pop(Register r) {
@@ -1467,8 +1488,7 @@ FaultingCodeRange MacroAssemblerLOONG64::ma_fst_d(FloatRegister src,
   return fcr;
 }
 
-FaultingCodeRange MacroAssemblerLOONG64::ma_vld(FloatRegister vd,
-                                                Address address) {
+FaultingCodeRange MacroAssemblerLOONG64::ma_vld(VRegister vd, Address address) {
   int32_t offset = address.offset;
   Register base = address.base;
   js::wasm::FaultingCodeRange fcr;
@@ -1487,8 +1507,7 @@ FaultingCodeRange MacroAssemblerLOONG64::ma_vld(FloatRegister vd,
   return fcr;
 }
 
-FaultingCodeRange MacroAssemblerLOONG64::ma_vst(FloatRegister vd,
-                                                Address address) {
+FaultingCodeRange MacroAssemblerLOONG64::ma_vst(VRegister vd, Address address) {
   int32_t offset = address.offset;
   Register base = address.base;
   js::wasm::FaultingCodeRange fcr;
@@ -1783,7 +1802,7 @@ void MacroAssemblerLOONG64::ma_mul(Register rd, Register rj, Imm32 imm) {
     const uint32_t uvalue = static_cast<uint32_t>(value);
 
     if (std::has_single_bit(uvalue - 1)) {
-      const uint32_t shift = mozilla::FloorLog2(uvalue - 1);
+      const uint32_t shift = std::countr_zero(uvalue - 1);
       if (shift < 5) {
         as_alsl_w(rd, rj, rj, shift - 1);
       } else {
@@ -1800,12 +1819,12 @@ void MacroAssemblerLOONG64::ma_mul(Register rd, Register rj, Imm32 imm) {
 
     // Use shift if constant is power of 2.
     if (std::has_single_bit(uvalue)) {
-      as_slli_w(rd, rj, mozilla::FloorLog2(uvalue));
+      as_slli_w(rd, rj, std::countr_zero(uvalue));
       return;
     }
 
     if (std::has_single_bit(uvalue + 1)) {
-      const uint32_t shift = mozilla::FloorLog2(uvalue + 1);
+      const uint32_t shift = std::countr_zero(uvalue + 1);
 
       UseScratchRegisterScope temps(asMasm());
       Register scratch = rd;
@@ -1820,7 +1839,7 @@ void MacroAssemblerLOONG64::ma_mul(Register rd, Register rj, Imm32 imm) {
     const uint32_t shift = mozilla::FloorLog2(uvalue);
     const uint32_t rest = uvalue - (UINT32_C(1) << shift);
     if (std::has_single_bit(rest)) {
-      const uint32_t restShift = mozilla::FloorLog2(rest);
+      const uint32_t restShift = std::countr_zero(rest);
 
       UseScratchRegisterScope temps(asMasm());
       Register scratch = rd;
@@ -1994,16 +2013,23 @@ void MacroAssemblerLOONG64::ma_b(Register lhs, Imm32 imm, Label* label,
   } else {
     UseScratchRegisterScope temps(asMasm());
     Register scratch = temps.Acquire();
+    MOZ_ASSERT(lhs != scratch);
     switch (c) {
       case Equal:
       case NotEqual:
-        MOZ_ASSERT(lhs != scratch);
+      case Above:
+      case AboveOrEqual:
+      case Below:
+      case BelowOrEqual:
+      case GreaterThan:
+      case GreaterThanOrEqual:
+      case LessThan:
+      case LessThanOrEqual:
         ma_li(scratch, imm);
         ma_b(lhs, scratch, label, c, jumpKind);
         break;
       default:
-        Condition cond = ma_cmp(scratch, lhs, imm, c);
-        asMasm().branchWithCode(getBranchCode(scratch, cond), label, jumpKind);
+        MOZ_CRASH("Invalid condition.");
     }
   }
 }
@@ -2672,7 +2698,7 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmLoadImpl(
         const Register scratch = temps.Acquire();
         as_add_d(scratch, memoryBase, ptr);
         fcr = FaultingCodeRange(currentOffset());
-        as_vldrepl_b(output.fpu(), scratch, 0);
+        as_vldrepl_b(output.fpu().toV(), scratch, 0);
       } else {
         as_ldx_bu(output.gpr(), ptr, memoryBase);
       }
@@ -2686,7 +2712,7 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmLoadImpl(
         const Register scratch = temps.Acquire();
         as_add_d(scratch, memoryBase, ptr);
         fcr = FaultingCodeRange(currentOffset());
-        as_vldrepl_h(output.fpu(), scratch, 0);
+        as_vldrepl_h(output.fpu().toV(), scratch, 0);
       } else {
         as_ldx_hu(output.gpr(), ptr, memoryBase);
       }
@@ -2706,14 +2732,14 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmLoadImpl(
         const Register scratch = temps.Acquire();
         as_add_d(scratch, memoryBase, ptr);
         fcr = FaultingCodeRange(currentOffset());
-        as_vldrepl_w(output.fpu(), scratch, 0);
+        as_vldrepl_w(output.fpu().toV(), scratch, 0);
       } else if (access.isZeroExtendSimd128Load()) {
         UseScratchRegisterScope temps(asMasm());
         const Register scratch = temps.Acquire();
-        as_vldi(output.fpu(), 0);
+        as_vldi(output.fpu().toV(), 0);
         fcr = FaultingCodeRange(currentOffset());
         as_ldx_wu(scratch, ptr, memoryBase);
-        as_vinsgr2vr_w(output.fpu(), scratch, 0);
+        as_vinsgr2vr_w(output.fpu().toV(), scratch, 0);
       } else {
         as_fldx_s(output.fpu(), ptr, memoryBase);
       }
@@ -2724,7 +2750,7 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmLoadImpl(
         const Register scratch = temps.Acquire();
         as_add_d(scratch, memoryBase, ptr);
         fcr = FaultingCodeRange(currentOffset());
-        as_vldrepl_d(output.fpu(), scratch, 0);
+        as_vldrepl_d(output.fpu().toV(), scratch, 0);
       } else if (access.isWidenSimd128Load()) {
         as_fldx_d(output.fpu(), ptr, memoryBase);
         switch (access.widenSimdOp()) {
@@ -2752,16 +2778,16 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmLoadImpl(
       } else if (access.isZeroExtendSimd128Load()) {
         UseScratchRegisterScope temps(asMasm());
         const Register scratch = temps.Acquire();
-        as_vldi(output.fpu(), 0);
+        as_vldi(output.fpu().toV(), 0);
         fcr = FaultingCodeRange(currentOffset());
         as_ldx_d(scratch, ptr, memoryBase);
-        as_vinsgr2vr_d(output.fpu(), scratch, 0);
+        as_vinsgr2vr_d(output.fpu().toV(), scratch, 0);
       } else {
         as_fldx_d(output.fpu(), ptr, memoryBase);
       }
       break;
     case Scalar::Simd128:
-      as_vldx(output.fpu(), ptr, memoryBase);
+      as_vldx(output.fpu().toV(), ptr, memoryBase);
       break;
     default:
       MOZ_CRASH("unexpected array type");
@@ -2806,7 +2832,7 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmLoadImpl(
           offset = 0;
         }
         fcr = FaultingCodeRange(currentOffset());
-        as_vldrepl_b(output.fpu(), base, static_cast<uint32_t>(offset));
+        as_vldrepl_b(output.fpu().toV(), base, static_cast<uint32_t>(offset));
       } else {
         fcr = ma_load(output.gpr(), address, SizeByte, ZeroExtend);
       }
@@ -2828,7 +2854,7 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmLoadImpl(
           offset = 0;
         }
         fcr = FaultingCodeRange(currentOffset());
-        as_vldrepl_h(output.fpu(), base, static_cast<uint32_t>(offset));
+        as_vldrepl_h(output.fpu().toV(), base, static_cast<uint32_t>(offset));
       } else {
         fcr = ma_load(output.gpr(), address, SizeHalfWord, ZeroExtend);
       }
@@ -2856,7 +2882,7 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmLoadImpl(
           offset = 0;
         }
         fcr = FaultingCodeRange(currentOffset());
-        as_vldrepl_d(output.fpu(), base, static_cast<uint32_t>(offset));
+        as_vldrepl_d(output.fpu().toV(), base, static_cast<uint32_t>(offset));
       } else if (access.isWidenSimd128Load()) {
         fcr = ma_fld_d(output.fpu(), address);
         switch (access.widenSimdOp()) {
@@ -2884,9 +2910,9 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmLoadImpl(
       } else if (access.isZeroExtendSimd128Load()) {
         UseScratchRegisterScope temps(asMasm());
         const Register scratch = temps.Acquire();
-        as_vldi(output.fpu(), 0);
+        as_vldi(output.fpu().toV(), 0);
         fcr = ma_load(scratch, address, SizeDouble, ZeroExtend);
-        as_vinsgr2vr_d(output.fpu(), scratch, 0);
+        as_vinsgr2vr_d(output.fpu().toV(), scratch, 0);
       } else {
         fcr = ma_fld_d(output.fpu(), address);
       }
@@ -2905,19 +2931,19 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmLoadImpl(
           offset = 0;
         }
         fcr = FaultingCodeRange(currentOffset());
-        as_vldrepl_w(output.fpu(), base, static_cast<uint32_t>(offset));
+        as_vldrepl_w(output.fpu().toV(), base, static_cast<uint32_t>(offset));
       } else if (access.isZeroExtendSimd128Load()) {
         UseScratchRegisterScope temps(asMasm());
         const Register scratch = temps.Acquire();
-        as_vldi(output.fpu(), 0);
+        as_vldi(output.fpu().toV(), 0);
         fcr = ma_load(scratch, address, SizeWord, ZeroExtend);
-        as_vinsgr2vr_w(output.fpu(), scratch, 0);
+        as_vinsgr2vr_w(output.fpu().toV(), scratch, 0);
       } else {
         fcr = ma_fld_s(output.fpu(), address);
       }
       break;
     case Scalar::Simd128:
-      fcr = ma_vld(output.fpu(), address);
+      fcr = ma_vld(output.fpu().toV(), address);
       break;
     default:
       MOZ_CRASH("unexpected array type");
@@ -2987,7 +3013,7 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmStoreImpl(
       as_fstx_s(value.fpu(), ptr, memoryBase);
       break;
     case Scalar::Simd128:
-      as_vstx(value.fpu(), ptr, memoryBase);
+      as_vstx(value.fpu().toV(), ptr, memoryBase);
       break;
     default:
       MOZ_CRASH("unexpected array type");
@@ -3028,7 +3054,7 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmStoreImpl(
       fcr = ma_fst_s(value.fpu(), address);
       break;
     case Scalar::Simd128:
-      fcr = ma_vst(value.fpu(), address);
+      fcr = ma_vst(value.fpu().toV(), address);
       break;
     default:
       MOZ_CRASH("unexpected array type");
@@ -3094,16 +3120,16 @@ FaultingCodeRange MacroAssemblerLOONG64::wasmStoreLane(
   FaultingCodeRange fcr(currentOffset());
   switch (laneSize) {
     case 1:
-      as_vstelm_b(src, scratch, si8, laneIndex);
+      as_vstelm_b(src.toV(), scratch, si8, laneIndex);
       break;
     case 2:
-      as_vstelm_h(src, scratch, si8, laneIndex);
+      as_vstelm_h(src.toV(), scratch, si8, laneIndex);
       break;
     case 4:
-      as_vstelm_w(src, scratch, si8, laneIndex);
+      as_vstelm_w(src.toV(), scratch, si8, laneIndex);
       break;
     case 8:
-      as_vstelm_d(src, scratch, si8, laneIndex);
+      as_vstelm_d(src.toV(), scratch, si8, laneIndex);
       break;
     default:
       MOZ_CRASH("unsupported lane size");
@@ -3612,6 +3638,20 @@ void MacroAssembler::call(JitCode* c) {
   as_pcaddu18i(scratch, 0);
   as_jirl(ra, scratch, BOffImm16(0));
 }
+
+// ===============================================================
+// Tail jumps.
+
+void MacroAssembler::tailJump(Register reg) { jump(reg); }
+
+void MacroAssembler::tailJump(const Address& addr) { jump(addr); }
+
+void MacroAssembler::tailJump(TrampolinePtr code) { jump(code); }
+
+void MacroAssembler::tailJump(JitCode* code) { jump(code); }
+
+// ===============================================================
+// Patchable near/far jumps.
 
 CodeOffset MacroAssembler::nopPatchableToCall() {
   // LOONG64
@@ -6009,9 +6049,7 @@ FaultingCodeRange MacroAssemblerLOONG64Compat::load32(const BaseIndex& address,
 void MacroAssemblerLOONG64Compat::load32(AbsoluteAddress address,
                                          Register dest) {
   UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  movePtr(ImmPtr(address.addr), scratch);
-  load32(Address(scratch, 0), dest);
+  load32(computeAbsoluteAddress(address, temps), dest);
 }
 
 void MacroAssemblerLOONG64Compat::load32(wasm::SymbolicAddress address,
@@ -6035,9 +6073,7 @@ FaultingCodeRange MacroAssemblerLOONG64Compat::loadPtr(const BaseIndex& src,
 void MacroAssemblerLOONG64Compat::loadPtr(AbsoluteAddress address,
                                           Register dest) {
   UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  movePtr(ImmPtr(address.addr), scratch);
-  loadPtr(Address(scratch, 0), dest);
+  loadPtr(computeAbsoluteAddress(address, temps), dest);
 }
 
 void MacroAssemblerLOONG64Compat::loadPtr(wasm::SymbolicAddress address,
@@ -6094,9 +6130,7 @@ FaultingCodeRange MacroAssemblerLOONG64Compat::store16(
 void MacroAssemblerLOONG64Compat::store32(Register src,
                                           AbsoluteAddress address) {
   UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  movePtr(ImmPtr(address.addr), scratch);
-  store32(src, Address(scratch, 0));
+  store32(src, computeAbsoluteAddress(address, temps));
 }
 
 FaultingCodeRange MacroAssemblerLOONG64Compat::store32(Register src,
@@ -6171,9 +6205,7 @@ FaultingCodeRange MacroAssemblerLOONG64Compat::storePtr(
 
 void MacroAssemblerLOONG64Compat::storePtr(Register src, AbsoluteAddress dest) {
   UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  movePtr(ImmPtr(dest.addr), scratch);
-  storePtr(src, Address(scratch, 0));
+  storePtr(src, computeAbsoluteAddress(dest, temps));
 }
 
 void MacroAssemblerLOONG64Compat::testNullSet(Condition cond,
@@ -6478,7 +6510,11 @@ void MacroAssemblerLOONG64Compat::boxValue(Register type, Register src,
   bind(&done);
 #endif
 
-  ma_or(dest, type, Imm32(JSVAL_TAG_MAX_DOUBLE));
+  // OR-ing into the lowest nybble should be equivalent to ADD-ing, given the
+  // following assert. See also |JSValueTag| in Value.h.
+  static_assert(JSVAL_TAG_MAX_DOUBLE == 0x1FFF0,
+                "Type must fit the lowest nybble of JSVAL_TAG_MAX_DOUBLE");
+  ma_add_d(dest, type, ImmTagSignExt(JSVAL_TAG_MAX_DOUBLE));
   as_slli_d(dest, dest, JSVAL_TAG_SHIFT);
   as_bstrins_d(dest, src, 31, 0);
 }
@@ -6679,6 +6715,8 @@ void MacroAssemblerLOONG64Compat::breakpoint(uint32_t value) {
   as_break(value);
 }
 
+void MacroAssemblerLOONG64Compat::crash() { as_break(0); }
+
 void MacroAssemblerLOONG64Compat::handleFailureWithHandlerTail(
     Label* profilerExitTail, Label* bailoutTail,
     uint32_t* returnValueCheckOffset) {
@@ -6727,7 +6765,7 @@ void MacroAssemblerLOONG64Compat::handleFailureWithHandlerTail(
   asMasm().branch32(Assembler::Equal, a0, Imm32(ExceptionResumeKind::WasmCatch),
                     &wasmCatch);
 
-  breakpoint();  // Invalid kind.
+  crash();  // Invalid kind.
 
   // No exception handler. Load the error value, restore state and return from
   // the entry frame.

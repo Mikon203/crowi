@@ -10,6 +10,7 @@
 #include "DocAccessible-inl.h"
 #include "EventTree.h"
 #include "HTMLImageMapAccessible.h"
+#include "HTMLSelectAccessible.h"
 #include "LocalAccessible-inl.h"
 #include "Relation.h"
 #include "TreeWalker.h"
@@ -34,7 +35,6 @@
 #include "mozilla/dom/HTMLSelectElement.h"
 #include "mozilla/dom/UserActivation.h"
 #include "mozilla/dom/WindowGlobalChild.h"
-#include "mozilla/ipc/ProtocolUtils.h"
 #include "nsAccUtils.h"
 #include "nsAccessibilityService.h"
 #include "nsEventShell.h"
@@ -545,12 +545,20 @@ void DocAccessible::Init() {
   // that one down now so we don't end up with two DocAccessibles alive for the
   // same WindowGlobal.
   if (dom::WindowGlobalChild* wgc = mDocumentNode->GetWindowGlobalChild()) {
-    if (auto* actor =
-            LoneManagedOrNullAsserts(wgc->ManagedPDocAccessibleChild())) {
-      if (DocAccessible* prevDocAcc =
+    DocAccessible* prevDocAcc = nullptr;
+    for (auto* actor : wgc->ManagedPDocAccessibleChild()) {
+      // DocAccessibleChild::GetDocAccessible returns null if the child actor
+      // has been shut down but the parent process hasn't deleted it yet. We
+      // just ignore those, even if there are several.
+      if (DocAccessible* docAcc =
               static_cast<DocAccessibleChild*>(actor)->GetDocAccessible()) {
-        prevDocAcc->Shutdown();
+        MOZ_ASSERT(!prevDocAcc,
+                   "More than one live PDocAccessible for a WindowGlobal");
+        prevDocAcc = docAcc;
       }
+    }
+    if (prevDocAcc) {
+      prevDocAcc->Shutdown();
     }
   }
 
@@ -969,6 +977,17 @@ void DocAccessible::AttributeChanged(dom::Element* aElement,
 
   LocalAccessible* accessible = GetAccessibleOrDocument(aElement);
   if (!accessible) {
+    if (aAttribute == nsGkAtoms::label) {
+      HTMLComboboxAccessible::SelectedOptionLabelMaybeChanged(this, aElement);
+      return;
+    }
+
+    // An element that isn't rendered can't get an Accessible; frame
+    // construction will notify us if it becomes rendered later.
+    if (!aElement->GetPrimaryFrame() &&
+        !nsCoreUtils::CanCreateAccessibleWithoutFrame(aElement)) {
+      return;
+    }
     if (aModType == AttrModType::Addition &&
         aria::AttrCharacteristicsFor(aAttribute) & ATTR_GLOBAL) {
       // The element doesn't have an Accessible, but a global ARIA attribute
@@ -982,6 +1001,7 @@ void DocAccessible::AttributeChanged(dom::Element* aElement,
       ContentInserted(aElement, aElement->GetNextSibling());
       return;
     }
+
     // The element doesn't have an Accessible, so ignore the attribute
     // change.
     return;
@@ -1232,6 +1252,12 @@ void DocAccessible::ElementStateChanged(dom::Document* /*aDocument*/,
     FireDelayedEvent(event);
     // This likely changes focusability as well.
     event = MakeRefPtr<AccStateChangeEvent>(accessible, states::FOCUSABLE);
+    FireDelayedEvent(event);
+  }
+
+  if (aStateMask.HasState(dom::ElementState::OPEN) &&
+      accessible->IsHTMLCombobox()) {
+    auto event = MakeRefPtr<AccStateChangeEvent>(accessible, states::EXPANDED);
     FireDelayedEvent(event);
   }
 
@@ -1493,32 +1519,38 @@ bool DocAccessible::PruneOrInsertSubtree(nsIContent* aRoot,
 
   bool insert = false;
 
-  // In the case that we are, or are in, a shadow host, we need to assure
-  // some accessibles are removed if they are not rendered anymore.
-  nsIContent* shadowHost =
-      aRoot->GetShadowRoot() ? aRoot : aRoot->GetContainingShadowHost();
-  if (shadowHost) {
-    // Check all explicit children in the host, if they are not slotted
-    // then remove their accessibles and subtrees.
-    for (nsIContent* childNode = shadowHost->GetFirstChild(); childNode;
+  auto removeUnrenderedChildren = [this](nsIContent* aParent) {
+    for (nsIContent* childNode = aParent->GetFirstChild(); childNode;
          childNode = childNode->GetNextSibling()) {
       if (!childNode->GetPrimaryFrame() &&
           !nsCoreUtils::CanCreateAccessibleWithoutFrame(childNode)) {
         ContentRemoved(childNode);
       }
     }
+  };
+
+  // In the case that we are, or are in, a shadow host, we need to assure
+  // some accessibles are removed if they are not rendered anymore: check all
+  // explicit children in the host, if they are not slotted then remove their
+  // accessibles and subtrees. When descending, we only do this where the walk
+  // enters a shadow tree: at the host, at the insert root, or at a slot (where
+  // we enter the shadow tree containing its assigned nodes, if any).
+  nsIContent* containingShadowHost = aRoot->GetContainingShadowHost();
+  if (aRoot->GetShadowRoot()) {
+    removeUnrenderedChildren(aRoot);
+  } else if (aIsInsertRoot && containingShadowHost) {
+    removeUnrenderedChildren(containingShadowHost);
+  }
+
+  if (containingShadowHost && aRoot->IsHTMLElement(nsGkAtoms::slot)) {
+    if (nsIContent* assignedNodesHost =
+            containingShadowHost->GetContainingShadowHost()) {
+      removeUnrenderedChildren(assignedNodesHost);
+    }
 
     // If this is a slot, check to see if its fallback content is rendered,
     // if not - remove it.
-    if (aRoot->IsHTMLElement(nsGkAtoms::slot)) {
-      for (nsIContent* childNode = aRoot->GetFirstChild(); childNode;
-           childNode = childNode->GetNextSibling()) {
-        if (!childNode->GetPrimaryFrame() &&
-            !nsCoreUtils::CanCreateAccessibleWithoutFrame(childNode)) {
-          ContentRemoved(childNode);
-        }
-      }
-    }
+    removeUnrenderedChildren(aRoot);
   }
 
   // If we already have an accessible, check if we need to remove it, recreate
@@ -2445,7 +2477,13 @@ void DocAccessible::MaybeFireEventsForChangedPopover(LocalAccessible* aAcc) {
   while (Accessible* invoker = invokers.LocalNext()) {
     auto expandedChangeEvent =
         MakeRefPtr<AccStateChangeEvent>(invoker->AsLocal(), states::EXPANDED);
-    FireDelayedEvent(expandedChangeEvent);
+    // We fire this event immediately instead of using FireDelayedEvent because
+    // dismissing a popover might focus an invoker. Since focus events get fired
+    // before other queued events, queuing this event would result in the
+    // expanded state being stale in the RemoteAccessible cache when the focus
+    // event fires, which might cause clients to report expanded instead of
+    // collapsed when handling the focus event.
+    nsEventShell::FireEvent(expandedChangeEvent);
   }
 
   // When a popover opens or closes, invalidate relations so invokers can

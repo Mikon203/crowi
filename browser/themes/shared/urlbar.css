@@ -46,6 +46,10 @@
      the container's border box. */
   --urlbar-container-padding-block: var(--urlbar-padding-block);
 
+  --search-add-engine-badge-fill: light-dark(var(--color-green-50), var(--color-green-20));
+  --search-add-engine-badge-stroke: light-dark(white, black);
+  --search-add-engine-badge-filter-deemphasized: grayscale(1);
+
   @media not -moz-pref("browser.nova.enabled") {
     --urlbar-basic-component-size: calc(var(--urlbar-height) - 2 * (var(--urlbar-input-container-border-width) + var(--urlbar-input-container-padding)));
     --urlbar-icon-padding: calc((var(--urlbar-height) - 2px /* border */ - 2px /* padding */ - 16px /* icon */) / 2);
@@ -88,6 +92,16 @@
     @media (max-width: 550px) {
       --urlbar-container-min-width: 140px;
     }
+  }
+
+  @media (prefers-contrast) {
+    --search-add-engine-badge-fill: light-dark(var(--color-green-70), var(--color-green-20));
+  }
+
+  @media (forced-colors) {
+    --search-add-engine-badge-fill: CanvasText;
+    --search-add-engine-badge-stroke: Canvas;
+    --search-add-engine-badge-filter-deemphasized: none;
   }
 }
 
@@ -980,6 +994,14 @@ toolbar[inactive="true"] .urlbar,
     color: var(--urlbar-box-text-color-active);
     outline-color: var(--toolbarbutton-outline-color-active);
   }
+
+  /* Icons with an attention fill (e.g. a starred bookmark) must follow the
+     hover text color to stay legible against the hover background. */
+  @media (forced-colors) {
+    &:not([disabled]):is(:hover, [open]) > .urlbar-icon {
+      fill: currentColor;
+    }
+  }
 }
 
 .searchbar-textbox:placeholder-shown::-moz-search-clear-button,
@@ -1104,7 +1126,7 @@ toolbar[inactive="true"] .urlbar,
 
 /* Picture-in-Picture icon */
 #picture-in-picture-button > .urlbar-icon {
-  list-style-image: url("chrome://global/skin/media/picture-in-picture-open.svg");
+  list-style-image: url("resource://content-accessible/media/picture-in-picture-open.svg");
 }
 
 #picture-in-picture-button[pipactive] > .urlbar-icon {
@@ -1132,7 +1154,7 @@ toolbar[inactive="true"] .urlbar,
      Don't use margin-inline-end as this is adjusting the art of the icon. */
   margin-right: -1px;
 
-  #translations-button[translationsactive] > & {
+  [translationsactive] > & {
     fill: var(--toolbarbutton-icon-fill-attention);
     fill-opacity: 1;
     margin-inline: var(--space-small);
@@ -1172,17 +1194,9 @@ toolbar[inactive="true"] .urlbar,
     font-weight: var(--font-weight-bold);
   }
 
-  #translations-button[translationsactive]:is(:hover, [open]) > #translations-button-icon {
-    fill: currentColor;
-  }
-
   #translations-button:is(:hover, [open]) > #translations-button-locale {
     background-color: var(--toolbar-field-background-color);
     color: var(--toolbarbutton-icon-fill-attention);
-  }
-
-  #translations-button:is(:hover, [open]) > #translations-button-circle-arrows {
-    fill: currentColor;
   }
 }
 
@@ -1309,6 +1323,10 @@ toolbar[inactive="true"] .urlbar,
 
   .searchbar-search-button[addengines="true"] > & {
     list-style-image: url(chrome://browser/skin/search-indicator-badge-add.svg);
+    -moz-context-properties: fill, stroke;
+    fill: var(--search-add-engine-badge-fill);
+    stroke: var(--search-add-engine-badge-stroke);
+    filter: var(--search-add-engine-badge-filter-deemphasized);
     margin-inline: -15px 4px;
     margin-top: -10px;
     width: 11px;
@@ -1317,6 +1335,10 @@ toolbar[inactive="true"] .urlbar,
     &:dir(rtl) {
       margin-inline: -25px 14px;
     }
+  }
+
+  .searchbar-search-button[addengines="true"]:is(:hover, [aria-expanded="true"]) > & {
+    filter: none;
   }
 
   .searchbar-search-button:hover:not([addengines="true"]) > & {
@@ -1345,7 +1367,10 @@ toolbar[inactive="true"] .urlbar,
     content: "";
     position: absolute;
     display: block;
-    background: url(chrome://browser/skin/search-indicator-badge-add.svg) no-repeat center;
+    background: url(chrome://browser/skin/search-indicator-badge-add.svg) no-repeat center / contain;
+    -moz-context-properties: fill, stroke;
+    fill: var(--search-add-engine-badge-fill);
+    stroke: var(--search-add-engine-badge-stroke);
     height: 11px;
     width: 11px;
     margin-inline-start: 9px;
@@ -1485,10 +1510,17 @@ toolbar[inactive="true"] .urlbar,
     width: 11px;
     height: 11px;
     inset-block-start: var(--space-xxsmall);
-    inset-inline-start: var(--icon-size);
-    background: url(chrome://browser/skin/search-indicator-badge-add.svg) no-repeat center;
-    background-size: contain;
+    inset-inline-start: calc(var(--icon-size) - 1px);
+    background: url(chrome://browser/skin/search-indicator-badge-add.svg) no-repeat center / contain;
+    -moz-context-properties: fill, stroke;
+    fill: var(--search-add-engine-badge-fill);
+    stroke: var(--search-add-engine-badge-stroke);
+    filter: var(--search-add-engine-badge-filter-deemphasized);
     pointer-events: none;
+  }
+
+  &[addengines]:is(:hover, [open])::part(button)::after {
+    filter: none;
   }
 }
 
@@ -1642,7 +1674,10 @@ toolbar[inactive="true"] .urlbar,
     content: "";
     position: absolute;
     display: flex;
-    background: url(chrome://browser/skin/search-indicator-badge-add.svg) no-repeat center;
+    background: url(chrome://browser/skin/search-indicator-badge-add.svg) no-repeat center / contain;
+    -moz-context-properties: fill, stroke;
+    fill: var(--search-add-engine-badge-fill);
+    stroke: var(--search-add-engine-badge-stroke);
     height: 11px;
     width: 11px;
     top: 4px;

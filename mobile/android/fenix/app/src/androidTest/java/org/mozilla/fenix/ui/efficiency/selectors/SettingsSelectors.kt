@@ -7,6 +7,7 @@ package org.mozilla.fenix.ui.efficiency.selectors
 import org.mozilla.fenix.R
 import org.mozilla.fenix.helpers.DataGenerationHelper.getStringResource
 import org.mozilla.fenix.helpers.TestHelper.appName
+import org.mozilla.fenix.settings.account.AccountSettingsTestTag
 import org.mozilla.fenix.ui.efficiency.helpers.Selector
 import org.mozilla.fenix.ui.efficiency.helpers.SelectorContainer
 import org.mozilla.fenix.ui.efficiency.helpers.SelectorGroup
@@ -186,7 +187,7 @@ object SettingsSelectors : SelectorContainer {
 
     val LANGUAGE_BUTTON =
         Selector(
-            strategy = SelectorStrategy.ESPRESSO_BY_TEXT,
+            strategy = SelectorStrategy.UIAUTOMATOR_WITH_TEXT,
             value = getStringResource(R.string.preferences_language),
             description = "the Language button",
             groups = setOf(Group.GENERAL_SETTINGS_SECTION),
@@ -292,12 +293,11 @@ object SettingsSelectors : SelectorContainer {
             groups = setOf(Group.PRIVACY_AND_SECURITY_SETTINGS_SECTION),
         )
 
-    val SIGN_IN_BUTTON =
+    val SIGN_IN_PROMO_CARD =
         Selector(
-            strategy = SelectorStrategy.ESPRESSO_BY_TEXT,
-            value = "Sign in",
-            description = "the Sign in button",
-            groups = setOf(Group.SYNC),
+            strategy = SelectorStrategy.COMPOSE_BY_TAG,
+            value = AccountSettingsTestTag.SIGN_IN_PROMO_CARD,
+            description = "the Sign in promo card",
         )
 
     val NOTIFICATIONS_BUTTON =

@@ -16,8 +16,6 @@
 #include "mozilla/Services.h"
 #include "nsIObserverService.h"
 #include "mozilla/RuntimeExceptionModule.h"
-#include "mozilla/StaticPrefs_browser.h"
-#include "mozilla/ToString.h"
 #include "mozilla/TimeStamp.h"
 
 #include "nsPrintfCString.h"
@@ -1545,21 +1543,6 @@ static void WriteCrashEventFile(time_t crashTime, const char* crashTimeString,
   }
 }
 
-void SetUpMemtestEnv() {
-  if (StaticPrefs::browser_crashReporter_memtest()) {
-    const char* env = "MOZ_CRASHREPORTER_RUN_MEMTEST=1";
-    PR_SetEnv(env);
-
-    auto memtestKindsLock = StaticPrefs::browser_crashReporter_memtestKinds();
-    if (!memtestKindsLock->IsEmpty()) {
-      char* env = strdup(
-          ("MOZ_CRASHREPORTER_MEMTEST_KINDS=" + ToString(*memtestKindsLock))
-              .c_str());
-      PR_SetEnv(env);
-    }
-  }
-}
-
 // Callback invoked from breakpad's exception handler, this writes out the
 // last annotations after a crash occurs and launches the crash reporter client.
 //
@@ -1637,8 +1620,6 @@ bool MinidumpCallback(
 #endif
     WriteAnnotationsForMainProcessCrash(apiData, addrInfo, crashTime);
   }
-
-  SetUpMemtestEnv();
 
   bool returnValue = succeeded;
   bool isBackgroundTaskMode = false;
@@ -1846,8 +1827,7 @@ static ExceptionHandler::FilterResult ChildFilter(
 
 static MINIDUMP_TYPE GetMinidumpType() {
   MINIDUMP_TYPE minidump_type = static_cast<MINIDUMP_TYPE>(
-      MiniDumpWithFullMemoryInfo | MiniDumpWithUnloadedModules |
-      MiniDumpWithHandleData);
+      MiniDumpWithFullMemoryInfo | MiniDumpWithUnloadedModules);
 
 #  ifdef NIGHTLY_BUILD
   minidump_type = static_cast<MINIDUMP_TYPE>(
@@ -2044,14 +2024,6 @@ nsresult SetExceptionHandler(nsIFile* aXREDirectory, bool force /*=false*/) {
   // Pre-load psapi.dll to prevent it from being loaded during exception
   // handling.
   ::LoadLibraryW(L"psapi.dll");
-
-  // Pre-load verifier.dll for the same reason: when MiniDumpWithHandleData is
-  // set, dbgcore loads it mid-dump (Win32LiveSystemProvider) to enumerate
-  // handle operations. Because MiniDumpWriteDump has already suspended every
-  // other thread, that LoadLibrary deadlocks in LdrpDrainWorkQueue waiting on
-  // the loader worker threads it just suspended, wedging the crashing process
-  // (bug 1760099). Loading it now turns the mid-dump load into a refcount bump.
-  ::LoadLibraryW(L"verifier.dll");
 #endif  // XP_WIN
 
 #ifdef MOZ_WIDGET_ANDROID
@@ -3477,6 +3449,19 @@ bool SetRemoteExceptionHandler(int& aArgc, char** aArgv) {
   return gExceptionHandler->IsOutOfProcess();
 }  // namespace CrashReporter
 
+static void AppendDumperError(AnnotationTable& aAnnotations,
+                              const nsACString& aError) {
+  if (aError.IsEmpty()) {
+    return;
+  }
+
+  nsCString& dumperError = aAnnotations[Annotation::DumperError];
+  if (!dumperError.IsEmpty()) {
+    dumperError.AppendLiteral("; ");
+  }
+  dumperError.Append(aError);
+}
+
 bool TakeMinidumpForChild(GeckoChildID aChildId, nsIFile** dump,
                           AnnotationTable& aAnnotations) {
   if (!GetEnabled()) {
@@ -3526,9 +3511,7 @@ bool TakeMinidumpForChild(GeckoChildID aChildId, nsIFile** dump,
     return false;
   }
 
-  if (error.Length() > 0) {
-    aAnnotations[Annotation::DumperError] = std::move(error);
-  }
+  AppendDumperError(aAnnotations, error);
 
   return true;
 }
@@ -3692,9 +3675,7 @@ bool CreateMinidumpsAndPair(GeckoChildID aId, ThreadId aTargetBlamedThread,
     return false;
   }
 
-  if (error.Length() > 0) {
-    aTargetAnnotations[Annotation::DumperError] = std::move(error);
-  }
+  AppendDumperError(aTargetAnnotations, error);
 
   targetMinidump.forget(aMainDumpOut);
 

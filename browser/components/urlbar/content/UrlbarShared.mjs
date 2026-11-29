@@ -14,6 +14,7 @@ import UrlbarPrefs from "chrome://browser/content/urlbar/UrlbarContentPrefs.mjs"
 
 /**
  * @import { URILoadingHelper } from "resource:///modules/URILoadingHelper.sys.mjs"
+ * @import { SearchMode } from "moz-src:///browser/components/urlbar/content/UrlbarInputBase.mjs"
  */
 
 /**
@@ -126,6 +127,8 @@ export const UrlbarShared = {
   REGEXP_SPACES: /\s+/,
   // Regex matching scheme and colon, plus, if present, two slashes.
   REGEXP_PREFIX: /^[a-z-]+:(?:\/){0,2}/i,
+  // Regex matching a string that looks like an email address.
+  REGEXP_COMMON_EMAIL: /^[\w!#$%&'*+/=?^`{|}~.-]+@[\[\]A-Z0-9.-]+$/i,
 
   // The notifications the controller dispatches to its listeners. Defined here
   // so both the parent controller and the content-side child controller name
@@ -167,6 +170,7 @@ export const UrlbarShared = {
       "clearL10nCache",
       "clearTopSitesCache",
       "close",
+      "invalidateResults",
       "startTail150",
       "updateResultMenuCommands",
     ]),
@@ -184,12 +188,10 @@ export const UrlbarShared = {
     RESTRICT_TAG: 6,
     RESTRICT_OPENPAGE: 7,
     RESTRICT_SEARCH: 8,
-    RESTRICT_TITLE: 9,
-    RESTRICT_URL: 10,
-    RESTRICT_ACTION: 11,
+    RESTRICT_ACTION: 9,
     // `looksLikeOrigin()` returned `LOOKS_LIKE_ORIGIN.OTHER` for this token.
     // It may or may not be an origin.
-    POSSIBLE_ORIGIN_BUT_SEARCH_ALLOWED: 12,
+    POSSIBLE_ORIGIN_BUT_SEARCH_ALLOWED: 10,
   }),
 
   /**
@@ -207,8 +209,6 @@ export const UrlbarShared = {
     TAG: "+",
     OPENPAGE: "%",
     SEARCH: "?",
-    TITLE: "#",
-    URL: "$",
     ACTION: ">",
   }),
 
@@ -583,11 +583,10 @@ export const UrlbarShared = {
       return logger;
     }
 
-    let fullPrefix = `URLBar${prefix ? " - " + prefix : ""}`;
     if (console.createInstance) {
-      logger = createLoggerChrome(fullPrefix, maxLogLevelPref);
+      logger = createLoggerChrome(prefix, maxLogLevelPref);
     } else {
-      logger = createLoggerContent(fullPrefix, maxLogLevelPref);
+      logger = createLoggerContent(prefix, maxLogLevelPref);
     }
     loggers.set(prefix, logger);
     return logger;
@@ -729,6 +728,26 @@ export const UrlbarShared = {
   },
 
   /**
+   * Whether a string should be searched for rather than visited because it is
+   * an email address typed or pasted without a protocol. The host must have a
+   * known public suffix, so local hosts like `admin@192.168.1.1` or
+   * `user@intranet` are still visited.
+   *
+   * @param {string} str
+   */
+  shouldSearchEmailAddress(str) {
+    str = str.trim();
+    if (
+      !UrlbarPrefs.get("searchEmailAddresses") ||
+      !this.REGEXP_COMMON_EMAIL.test(str)
+    ) {
+      return false;
+    }
+    let host = str.slice(str.lastIndexOf("@") + 1).toLowerCase();
+    return host.includes(".") && UrlbarContentUtils.hasKnownPublicSuffix(host);
+  },
+
+  /**
    * Whether a string that is a URL may be navigated to. The toolbar search bar
    * only searches; the address bar and New Tab's bar both navigate.
    *
@@ -742,21 +761,30 @@ export const UrlbarShared = {
   },
 
   /**
-   * Whether a string that is a URL may be navigated to in an engine search
-   * mode, as it would be outside of search mode, rather than searched for. This
-   * holds where the unified search button is always available.
+   * Whether a string that is a URL may be navigated to in a search mode, as it
+   * would be outside of search mode, rather than searched for or ignored. In
+   * an engine search mode this holds where the unified search button is always
+   * available. In a local search mode it holds except in actions search mode,
+   * and the default engine is used to search for other strings.
    *
    * @param {UrlbarSapName} sapName
    *   The SAP name to check.
+   * @param {SearchMode} searchMode
+   *   The search mode to check.
    * @returns {boolean}
-   *   Whether navigation is enabled in an engine search mode.
+   *   Whether navigation is enabled in the search mode.
    */
-  navigationInSearchModeEnabled(sapName) {
-    return (
-      this.navigationEnabled(sapName) &&
-      (this.isSearchbarSAP(sapName) ||
-        UrlbarPrefs.get("unifiedSearchButton.always"))
-    );
+  navigationInSearchModeEnabled(sapName, searchMode) {
+    if (!this.navigationEnabled(sapName)) {
+      return false;
+    }
+    if (searchMode.engineName) {
+      return (
+        this.isSearchbarSAP(sapName) ||
+        UrlbarPrefs.get("unifiedSearchButton.always")
+      );
+    }
+    return searchMode.source != this.RESULT_SOURCE.ACTIONS;
   },
 
   /**
@@ -1889,14 +1917,19 @@ export const UrlbarShared = {
 };
 
 /**
- * Create a logger that uses `console.createInstance`.
+ * Create a logger that uses `console.createInstance`
+ * and logs to the "URLBar" MOZ_LOG module.
  *
- * @param {string} prefix
+ * @param {string} prefix Can be empty, for no prefix.
  * @param {string} maxLogLevelPref
  * @returns {Console}
  */
 function createLoggerChrome(prefix, maxLogLevelPref) {
-  let logger = console.createInstance({ logModule: prefix, maxLogLevelPref });
+  let logger = console.createInstance({
+    logModule: "URLBar",
+    prefix,
+    maxLogLevelPref,
+  });
   // Casting from ConsoleInstance to Console. Note that it is technically not a
   // `Console` because it is missing the chrome-only property `createInstance`.
   return /** @type {Console} */ (/** @type {unknown} */ (logger));
@@ -1905,12 +1938,17 @@ function createLoggerChrome(prefix, maxLogLevelPref) {
 /**
  * Create a logger that uses the global `console`.
  *
- * @param {string} prefix
+ * Its tag matches the MOZ_LOG output of the "URLBar" module, but it logs to
+ * the "console" module, and the "URLBar" module doesn't control it: the
+ * `console.createInstance` that names a module is chrome-only, so a content
+ * realm can't create a console that logs to it.
+ *
+ * @param {string} prefix Can be empty, for no prefix.
  * @param {string} maxLogLevelPref
  * @returns {Console}
  */
 function createLoggerContent(prefix, maxLogLevelPref) {
-  let tag = `[${prefix}]`;
+  let tag = prefix ? `URLBar: ${prefix}:` : "URLBar:";
   const LEVEL_NUMBERS = {
     all: 0,
     trace: 1,

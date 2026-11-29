@@ -2,9 +2,9 @@
 
 The sweep is one script that walks UI density, device pixel ratio and root font
 size as nested loops and prints one tab-separated row per cell. Run it through
-the devtools MCP's `evaluate_privileged_script` as `async () => { … }`, or as a
-`firefox-probe.py --context chrome --async` snippet in the shape
-`desktop-theme-probing` §1 gives.
+the Firefox MCP's `evaluate_privileged_script` as `async () => { … }`, or as a
+`firefox-probe.py --realm chrome --async` snippet in the shape
+`desktop-probing` §1 gives.
 
 ## 1. The loop
 
@@ -65,7 +65,7 @@ return rows.join("\n");
 Return the rows as one tab-separated string rather than a nested object; the
 loop is 75 cells and takes about 25 seconds headless. Over the MCP a loop this
 long outlives the BiDi command timeout; §4 "Command timeout" in
-`desktop-theme-probing`'s `references/devtools-mcp.md` has the detached form.
+`desktop-probing`'s `references/firefox-mcp.md` has the detached form.
 
 ## 2. The columns
 
@@ -97,7 +97,7 @@ resets `font-size` too.
 
 ### Scrollbars
 
-A live change of `ui.useOverlayScrollbars` triggers no reflow. Read it back
+A live change of `ui.useOverlayScrollbars` triggers no reflow (bug 2090576). Read it back
 with `win.matchMedia("(-moz-overlay-scrollbars)").matches` in each cell.
 
 ### DPI / scaling
@@ -115,11 +115,11 @@ anywhere else ("HDPI support" there says what each declaration then reads). A
 ### Writing direction
 
 A box built from `left`/`right`, or from a one-sided padding, fails only in
-RTL. Setting `dir="rtl"` on the chrome root is the shortcut when the strings
-must stay English, but `:-moz-locale-dir()` matches on a document state bit
-rather than on the element's `dir`, so a `dir` flip leaves every
-`:-moz-locale-dir(rtl)` rule unmatched, and it cannot reproduce a label that
-only overflows once translated.
+RTL. Test RTL with `intl.l10n.pseudo` set to `bidi`, not `dir="rtl"` on the
+chrome root, which leaves every `:-moz-locale-dir(rtl)` rule unmatched
+(`docs/code-quality/coding-style/rtl_guidelines.md`, "Testing"). `bidi` keeps
+the English string lengths, so it cannot reproduce a label that only overflows
+once translated; `accented` lengthens strings by about 30% in an LTR UI.
 
 ### Script
 

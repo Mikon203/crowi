@@ -90,6 +90,9 @@ public final class GeckoProcessManager {
    * Returns the surface allocator interface to be used by the client process to allocate Surfaces.
    * The service bound to the returned interface may live in either the GPU process or parent
    * process.
+   *
+   * @param client the binder of the client process
+   * @return the surface allocator
    */
   public ISurfaceAllocator getSurfaceAllocator(final IBinder client) {
     final boolean gpuEnabled = GeckoAppShell.isGpuProcessEnabled();
@@ -190,6 +193,8 @@ public final class GeckoProcessManager {
   }
 
   private static final class IncompleteChildConnectionException extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
     public IncompleteChildConnectionException(@NonNull final String msg) {
       super(msg);
     }
@@ -378,23 +383,8 @@ public final class GeckoProcessManager {
   private static final class GpuProcessConnection extends NonContentConnection {
     private CompositorSurfaceManager mCompositorSurfaceManager;
 
-    // Unique ID used to identify each GPU process instance. Will always be non-zero,
-    // and unlike the process' pid cannot be the same value for successive instances.
-    private final int mUniqueGpuProcessId;
-    // Static counter used to initialize each instance's mUniqueGpuProcessId
-    private static int sUniqueGpuProcessIdCounter = 0;
-
     public GpuProcessConnection(@NonNull final ServiceAllocator allocator, final int childId) {
       super(allocator, GeckoProcessType.GPU, childId);
-
-      // Initialize the unique ID ensuring we skip 0 (as that is reserved for parent process
-      // allocators).
-      //
-      // TODO(m_kato): Use ChildConnection.childId instead.
-      if (sUniqueGpuProcessIdCounter == 0) {
-        sUniqueGpuProcessIdCounter++;
-      }
-      mUniqueGpuProcessId = sUniqueGpuProcessIdCounter++;
     }
 
     public CompositorSurfaceManager getCompositorSurfaceManager() {
@@ -411,7 +401,7 @@ public final class GeckoProcessManager {
     public ISurfaceAllocator getSurfaceAllocator(final IBinder client) {
       if (getChild() != null) {
         try {
-          return getChild().getSurfaceAllocator(mUniqueGpuProcessId, client);
+          return getChild().getSurfaceAllocator(getChildId(), client);
         } catch (final RemoteException ignored) {
         }
       }
@@ -688,12 +678,20 @@ public final class GeckoProcessManager {
     }
   }
 
-  /** Sets whether the content service runs on isolated process. */
+  /**
+   * Sets whether the content service runs on isolated process.
+   *
+   * @param enabled whether to use isolated processes
+   */
   public void setIsolatedProcessEnabled(final boolean enabled) {
     mIsolatedProcess = enabled;
   }
 
-  /** Sets whether the content service runs on isolated process with app Zygote preloading. */
+  /**
+   * Sets whether the content service runs on isolated process with app Zygote preloading.
+   *
+   * @param enabled whether to use app Zygote preloading
+   */
   public void setAppZygoteEnabled(final boolean enabled) {
     mAppZygote = enabled;
   }
@@ -915,6 +913,8 @@ public final class GeckoProcessManager {
   }
 
   private static class StartException extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
     public final int errorCode;
 
     public StartException(final int errorCode, final int pid) {
@@ -960,6 +960,8 @@ public final class GeckoProcessManager {
   }
 
   private static class UnbindException extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
     public UnbindException(final Throwable cause) {
       super(cause);
     }

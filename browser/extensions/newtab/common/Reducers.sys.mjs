@@ -5,11 +5,15 @@
 import { actionTypes as at } from "resource://newtab/common/Actions.mjs";
 import { Dedupe } from "resource:///modules/Dedupe.sys.mjs";
 
-export {
-  TOP_SITES_DEFAULT_ROWS,
-  TOP_SITES_MAX_ROWS,
-  TOP_SITES_MAX_SITES_PER_ROW,
-} from "resource:///modules/topsites/constants.mjs";
+/**
+ * @backward-compat { version 162 }
+ *
+ * Switch back to re-exporting these from
+ * moz-src:///browser/components/topsites/constants.mjs once 162 hits release.
+ */
+export const TOP_SITES_DEFAULT_ROWS = 1;
+export const TOP_SITES_MAX_SITES_PER_ROW = 8;
+export const TOP_SITES_MAX_ROWS = 4;
 
 const dedupe = new Dedupe(site => site && site.url);
 
@@ -30,6 +34,7 @@ export const INITIAL_STATE = {
     // specific wallpaper category (e.g. "firefox"), this holds that category id
     // so WallpaperCategories can open it. Cleared when the panel closes.
     customizePanelWallpaperCategory: null,
+    customizePanelSource: null,
   },
   Ads: {
     initialized: false,
@@ -196,17 +201,6 @@ export const INITIAL_STATE = {
     suggestedLocations: [],
   },
   // Widgets
-  Stocks: {
-    tickers: [],
-    lastUpdated: null,
-    error: false,
-    watchlistTickers: [],
-    watchlistReconciledSymbols: [],
-    searchResults: [],
-    searchStatus: "idle",
-    activeRequestId: null,
-    submittedQuery: "",
-  },
   PictureOfTheDay: {
     initialized: false,
     lastUpdated: null,
@@ -361,11 +355,13 @@ function App(prevState = INITIAL_STATE.App, action) {
       return Object.assign({}, prevState, {
         customizeMenuVisible: true,
         customizePanelWallpaperCategory: action.data?.wallpaperCategory ?? null,
+        customizePanelSource: action.data?.source ?? null,
       });
     case at.HIDE_PERSONALIZE:
       return Object.assign({}, prevState, {
         customizeMenuVisible: false,
         customizePanelWallpaperCategory: null,
+        customizePanelSource: null,
       });
     default:
       return prevState;
@@ -818,12 +814,13 @@ function DiscoveryStream(prevState = INITIAL_STATE.DiscoveryStream, action) {
       ...prevState.feeds,
       data: Object.keys(prevState.feeds.data).reduce(
         (accumulator, feed_url) => {
+          const feedData = prevState.feeds.data[feed_url].data;
           accumulator[feed_url] = {
             data: {
-              ...prevState.feeds.data[feed_url].data,
-              recommendations: handleSites(
-                prevState.feeds.data[feed_url].data.recommendations
-              ),
+              ...feedData,
+              recommendations: Array.isArray(feedData.recommendations)
+                ? handleSites(feedData.recommendations)
+                : feedData.recommendations,
             },
           };
           return accumulator;
@@ -1055,7 +1052,9 @@ function DiscoveryStream(prevState = INITIAL_STATE.DiscoveryStream, action) {
         ...prevState,
         report: {
           ...prevState.report,
+          block_key: action.data?.block_key,
           card_type: action.data?.card_type,
+          isSponsoredTopSite: action.data?.isSponsoredTopSite,
           position: action.data?.position,
           placement_id: action.data?.placement_id,
           reporting_url: action.data?.reporting_url,
@@ -1068,8 +1067,10 @@ function DiscoveryStream(prevState = INITIAL_STATE.DiscoveryStream, action) {
         ...prevState,
         report: {
           ...prevState.report,
+          block_key: undefined,
           card_type: action.data?.card_type,
           corpus_item_id: action.data?.corpus_item_id,
+          isSponsoredTopSite: undefined,
           scheduled_corpus_item_id: action.data?.scheduled_corpus_item_id,
           section_position: action.data?.section_position,
           section: action.data?.section,
@@ -1434,51 +1435,6 @@ function TimerWidget(prevState = INITIAL_STATE.TimerWidget, action) {
   }
 }
 
-function Stocks(prevState = INITIAL_STATE.Stocks, action) {
-  switch (action.type) {
-    case at.WIDGETS_STOCKS_UPDATE:
-      return {
-        ...prevState,
-        tickers: action.data.tickers,
-        lastUpdated: action.data.lastUpdated,
-        error: action.data.error ?? false,
-      };
-    case at.WIDGETS_STOCKS_WATCHLIST_UPDATE:
-      return {
-        ...prevState,
-        watchlistTickers: action.data.watchlistTickers,
-        watchlistReconciledSymbols: action.data.reconciledSymbols,
-      };
-    case at.WIDGETS_STOCKS_SEARCH_STARTED:
-      return {
-        ...prevState,
-        searchStatus: "loading",
-        searchResults: [],
-        activeRequestId: action.data.requestId,
-        submittedQuery: action.data.query,
-      };
-    case at.WIDGETS_STOCKS_SEARCH_RESPONSE:
-      if (action.data.requestId !== prevState.activeRequestId) {
-        return prevState;
-      }
-      return {
-        ...prevState,
-        searchStatus: action.data.status,
-        searchResults: action.data.matches || [],
-      };
-    case at.WIDGETS_STOCKS_SEARCH_CLEAR:
-      return {
-        ...prevState,
-        searchStatus: "idle",
-        searchResults: [],
-        activeRequestId: null,
-        submittedQuery: "",
-      };
-    default:
-      return prevState;
-  }
-}
-
 function ListsWidget(prevState = INITIAL_STATE.ListsWidget, action) {
   switch (action.type) {
     case at.WIDGETS_LISTS_SET:
@@ -1530,7 +1486,6 @@ export const reducers = {
   SectionsLayout,
   WebNotifications,
   Weather,
-  Stocks,
   ExternalComponents,
   ExtensionWidgets,
   PrivacyWidget,

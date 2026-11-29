@@ -646,16 +646,6 @@ void TErrorResult<CleanupPolicy>::CloneTo(TErrorResult& aRv) const {
 }
 
 template <typename CleanupPolicy>
-void TErrorResult<CleanupPolicy>::SuppressException() {
-  AssertInOwningThread();
-  WouldReportJSException();
-  ClearUnionData();
-  // We don't use AssignErrorCode, because we want to override existing error
-  // states, which AssignErrorCode is not allowed to do.
-  mResult = NS_OK;
-}
-
-template <typename CleanupPolicy>
 void TErrorResult<CleanupPolicy>::SetPendingException(JSContext* cx,
                                                       const char* context) {
   AssertInOwningThread();
@@ -4051,7 +4041,7 @@ void DeprecationWarning(JSContext* aCx, JSObject* aObject,
       do_QueryInterface(global.GetAsSupports());
   MOZ_ASSERT(globalObject);
 
-  nsContentUtils::ReportDeprecation(globalObject, nullptr, uri, aOperation,
+  nsContentUtils::ReportDeprecation(globalObject, uri, aOperation,
                                     JSCallingLocation::Get(global.Context()));
 }
 

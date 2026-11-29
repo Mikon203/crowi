@@ -6,7 +6,7 @@
  * @import { MockLLMEngine, MockedResponse } from "../../../../toolkit/components/ml/tests/MLTestUtils.sys.mjs"
  * @import { ModelFeature } from "moz-src:///browser/components/aiwindow/models/Utils.sys.mjs"
  * @import { HttpServer } from "resource://testing-common/httpd.sys.mjs"
- * @import { SmartbarAction } from "chrome://browser/content/aiwindow/components/input-cta/input-cta.mjs"
+ * @import { SmartbarAction } from "chrome://browser/content/aiwindow/components/input-cta.mjs"
  * @import { ChatConversation } from "moz-src:///browser/components/aiwindow/ui/modules/ChatConversation.sys.mjs"
  */
 
@@ -18,6 +18,7 @@ import { MLTestUtils } from "resource://testing-common/MLTestUtils.sys.mjs";
 
 import { AIWindow } from "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs";
 import { AIWindowUI } from "moz-src:///browser/components/aiwindow/ui/modules/AIWindowUI.sys.mjs";
+import { MESSAGE_ROLE } from "moz-src:///browser/components/aiwindow/ui/modules/ChatEnums.sys.mjs";
 import { TestUtils } from "resource://testing-common/TestUtils.sys.mjs";
 import { AuthProvider } from "moz-src:///browser/components/aiwindow/models/AuthProvider.sys.mjs";
 import { Chat } from "moz-src:///browser/components/aiwindow/models/Chat.sys.mjs";
@@ -257,27 +258,38 @@ export class MockEngineManager {
    * Reject all outstanding engine requests, and abort the chat turns still
    * running, rejecting their requests until they finish. Await this before
    * `cleanupMocks()`: a turn that outlived the mocks would build a real engine
-   * and reach the production endpoint.
+   * and reach the production endpoint. Never throws, so cleanup can await it
+   * without wrapping it; a turn that doesn't finish fails the test instead.
    */
   async rejectAllRequests() {
-    this.#abortController.abort();
-    this.#rejectPendingRequests();
-    if (this.#chatTurns.size) {
-      let settled = false;
-      Promise.allSettled(this.#chatTurns).then(() => (settled = true));
-      // An aborted turn can still make one more request before it returns, so
-      // keep rejecting until every turn is done.
-      await TestUtils.waitForCondition(
-        () => {
-          this.#rejectPendingRequests();
-          return settled;
-        },
-        "The chat turns didn't finish after their requests were rejected",
-        100,
-        200
-      );
+    try {
+      this.#abortController.abort();
+      this.#rejectPendingRequests();
+      if (this.#chatTurns.size) {
+        let settled = false;
+        Promise.allSettled(this.#chatTurns).then(() => (settled = true));
+        // An aborted turn can still make one more request before it returns, so
+        // keep rejecting until every turn is done.
+        await TestUtils.waitForCondition(
+          () => {
+            this.#rejectPendingRequests();
+            return settled;
+          },
+          "The chat turns didn't finish after their requests were rejected",
+          100,
+          200
+        );
+      }
+    } catch (error) {
+      const assert = testContext.scope?.Assert;
+      if (assert) {
+        assert.ok(false, String(error));
+      } else {
+        console.error(error);
+      }
+    } finally {
+      this.#abortController = new AbortController();
     }
-    this.#abortController = new AbortController();
   }
 
   #rejectPendingRequests() {
@@ -565,6 +577,205 @@ export const AIWindowTestUtils = {
   AIWINDOW_URL: "chrome://browser/content/aiwindow/aiWindow.html",
 
   /**
+   * Captures the model continuation after two searches trigger a sidebar handoff.
+   *
+   * @param {MockEngineManager} engineManager - The mocked model endpoint.
+   * @param {MockSearchManager} searchManager - The mocked search endpoint.
+   * @param {string} query - The requested search query.
+   * @returns {ReturnType<MockEngineManager["captureRequest"]>}
+   */
+  async captureSearchHandoff(engineManager, searchManager, query) {
+    const { Assert } = context().scope;
+    const toolParams = { query };
+    await engineManager.respondToWithToolCall({
+      toolName: "search_the_web",
+      toolParams,
+    });
+    await searchManager.respondTo({ response: { results: [] } });
+    const handoffId = await engineManager.respondToWithToolCall({
+      toolName: "search_the_web",
+      toolParams,
+    });
+    const continuation = await engineManager.captureRequest({
+      purpose: "chat",
+    });
+
+    Assert.ok(
+      continuation.request.streamOptions.enabled,
+      "The continuation requests streaming"
+    );
+    Assert.ok(
+      continuation.request.args.some(
+        message =>
+          message.role === "tool" &&
+          message.tool_call_id === handoffId &&
+          message.content === JSON.stringify("Mock search results")
+      ),
+      "The continuation includes the completed handoff tool result"
+    );
+
+    return continuation;
+  },
+
+  /**
+   * Completes the sidebar response and verifies its generated title and text.
+   *
+   * @param {MockEngineManager} engineManager - The mocked model endpoint.
+   * @param {MozBrowser} browser - The sidebar browser.
+   * @param {Awaited<ReturnType<MockEngineManager["captureRequest"]>>} continuation
+   *   The pending post-handoff request.
+   * @param {string} response - The expected assistant response.
+   * @returns {Promise<void>}
+   */
+  async completeSearchHandoff(engineManager, browser, continuation, response) {
+    const { Assert } = context().scope;
+    const aiWindow = browser.contentDocument.querySelector("ai-window");
+    await aiWindow.updateComplete;
+    Assert.ok(aiWindow.isGenerating, "The chat turn is still generating");
+    const generationFinished = BrowserTestUtils.waitForMutationCondition(
+      aiWindow.renderRoot,
+      { attributes: true, subtree: true },
+      () => !aiWindow.isGenerating
+    );
+
+    continuation.respond(response);
+    await generationFinished;
+    await engineManager.respondTo({
+      purpose: "title-generation",
+      response: "Mock search title",
+    });
+    await TestUtils.waitForCondition(
+      () => aiWindow.conversation.title === "Mock search title",
+      "The generated title reaches the conversation"
+    );
+    Assert.equal(
+      aiWindow.conversation.title,
+      "Mock search title",
+      "The generated title comes from the title engine"
+    );
+    Assert.equal(
+      aiWindow.conversation.messages.findLast(
+        message =>
+          message.role === MESSAGE_ROLE.ASSISTANT &&
+          message.content.type === "text"
+      )?.content.body,
+      response,
+      "The final assistant response is delivered"
+    );
+    await AIWindowTestUtils.assertRenderedSidebarResponse(browser, response);
+  },
+
+  /**
+   * Releases the search test window and mocks after outstanding chat work settles.
+   *
+   * @param {object} options
+   * @param {Window} [options.win] - The test window, if it opened successfully.
+   * @param {MockEngineManager} options.engineManager - The mocked model endpoint.
+   * @param {MockSearchManager} options.searchManager - The mocked search endpoint.
+   * @param {sinon.SinonSandbox} options.sandbox - The owned handoff stubs.
+   * @returns {Promise<void>}
+   */
+  async cleanupSearchHandoff({ win, engineManager, searchManager, sandbox }) {
+    searchManager.rejectAllRequests();
+    try {
+      if (win) {
+        await BrowserTestUtils.closeWindow(win);
+      }
+    } finally {
+      try {
+        await engineManager.rejectAllRequests();
+      } finally {
+        engineManager.cleanupMocks();
+        searchManager.cleanupMocks();
+        sandbox.restore();
+      }
+    }
+  },
+
+  /**
+   * Checks that a completed assistant response is visible in the sidebar.
+   *
+   * @param {MozBrowser} browser - The browser displaying the conversation.
+   * @param {string} response - The expected rendered assistant response.
+   * @returns {Promise<void>}
+   */
+  async assertRenderedSidebarResponse(browser, response) {
+    const { Assert } = context().scope;
+    const { SpecialPowers } = context().window;
+    const aiWindow = browser.contentDocument.querySelector("ai-window");
+    await aiWindow.updateComplete;
+    const chatBrowser = aiWindow.renderRoot.querySelector("#aichat-browser");
+    Assert.ok(
+      BrowserTestUtils.isVisible(browser),
+      "The sidebar browser is visible"
+    );
+    Assert.ok(
+      BrowserTestUtils.isVisible(chatBrowser),
+      "The chat browser is visible"
+    );
+    const renderedResponse = await SpecialPowers.spawn(
+      chatBrowser,
+      [response],
+      async expected => {
+        await ContentTaskUtils.waitForMutationCondition(
+          content.document.documentElement,
+          { childList: true, subtree: true },
+          () => content.document.querySelector("ai-chat-content")
+        );
+        const chat = content.document.querySelector("ai-chat-content");
+        await chat.updateComplete;
+        let message;
+
+        await ContentTaskUtils.waitForMutationCondition(
+          chat.shadowRoot,
+          { childList: true, subtree: true },
+          () => {
+            message = Array.from(
+              chat.shadowRoot.querySelectorAll("ai-chat-message")
+            ).findLast(element => {
+              const messageElement = element.wrappedJSObject || element;
+
+              return messageElement.role === "assistant";
+            });
+
+            return !!message;
+          }
+        );
+        const messageElement = message.wrappedJSObject || message;
+        await messageElement.updateComplete;
+
+        await ContentTaskUtils.waitForMutationCondition(
+          message.shadowRoot,
+          { childList: true, subtree: true, characterData: true },
+          () => {
+            const element =
+              message.shadowRoot.querySelector(".message-assistant");
+
+            return element?.textContent.trim() === expected;
+          }
+        );
+        const rendered = message.shadowRoot.querySelector(".message-assistant");
+        await ContentTaskUtils.waitForCondition(
+          () => ContentTaskUtils.isVisible(rendered),
+          "The assistant response is visible"
+        );
+        Assert.ok(
+          rendered.getBoundingClientRect().width > 0 &&
+            rendered.getBoundingClientRect().height > 0,
+          "The assistant response occupies visible space"
+        );
+
+        return rendered.textContent.trim();
+      }
+    );
+    Assert.equal(
+      renderedResponse,
+      response,
+      "The sidebar renders the response"
+    );
+  },
+
+  /**
    * Gives the helpers access to test scope globals such as info and
    * SimpleTest, and to window globals such as SpecialPowers. Call once at the
    * top of head.js.
@@ -845,18 +1056,31 @@ export const AIWindowTestUtils = {
    */
   async withHTTPChatWindow(serverOptions, task) {
     const { SpecialPowers } = context().window;
-    const { stubEngineNetworkBoundaries } = context().scope;
-    const { restore, port } = await stubEngineNetworkBoundaries({
-      passthroughFeatures: new Set(["chat", "title-generation"]),
-      serverOptions,
-    });
+    const { server, port } = AIWindowTestUtils.startMockOpenAI(serverOptions);
     await SpecialPowers.pushPrefEnv({
       set: [
+        ["browser.smartwindow.endpoint", `http://localhost:${port}/v1`],
         ["browser.smartwindow.customEndpoint", `http://localhost:${port}/v1`],
       ],
     });
 
     const sandbox = sinon.createSandbox();
+    const realFeatures = new Set(["chat", "title-generation"]);
+    const originalBuild = openAIEngine.build.bind(openAIEngine);
+    sandbox.stub(openAIEngine, "build").callsFake(async config => {
+      if (realFeatures.has(config.feature)) {
+        return originalBuild(config);
+      }
+      return {
+        feature: config.feature,
+        model: config.model,
+        async run() {
+          return { finalOutput: "Mock" };
+        },
+        runWithGenerator() {},
+      };
+    });
+    sandbox.stub(AuthProvider, "getToken").resolves("mock-fxa-token");
     const abortController = new AbortController();
     const turns = new Set();
     const conversations = new Set();
@@ -903,7 +1127,7 @@ export const AIWindowTestUtils = {
         } finally {
           sandbox.restore();
           await SpecialPowers.popPrefEnv();
-          await restore();
+          await AIWindowTestUtils.stopMockOpenAI(server);
         }
       }
     }
@@ -958,6 +1182,8 @@ export const AIWindowTestUtils = {
    *   toolCall is set. Defaults to ["Tool complete."].
    * @property {Function} [onRequest] - Callback invoked with the parsed
    *   request body for every request to /v1/chat/completions.
+   * @property {string} [completion] - Content of the non-streaming response.
+   *   Defaults to "Mock response".
    */
 
   /**
@@ -982,6 +1208,7 @@ export const AIWindowTestUtils = {
     toolCall = null,
     followupChunks = ["Tool complete."],
     onRequest,
+    completion = "Mock response",
   } = {}) {
     const server = new lazy.HttpServer();
 
@@ -1146,7 +1373,7 @@ export const AIWindowTestUtils = {
           choices: [
             {
               index: 0,
-              message: { role: "assistant", content: "Mock response" },
+              message: { role: "assistant", content: completion },
               finish_reason: "stop",
             },
           ],
@@ -1173,11 +1400,8 @@ export const AIWindowTestUtils = {
    * Convenience wrapper that starts a mock OpenAI server, pushes the endpoint
    * pref, stubs getToken, runs a task, then tears everything down.
    *
-   * Consider using stubEngineNetworkBoundaries (in the functional suite's
-   * head.js) instead for new tests — it additionally stubs openAIEngine.build
-   * to prevent leaked-window issues from background async operations, and its
-   * setup/restore pattern fits beforeEach/afterEach without requiring a
-   * callback wrapper.
+   * Only for tests of the real engine or HTTP layer; use MockEngineManager
+   * otherwise.
    *
    * @param {MockOpenAIServerOptions} serverOptions - Options for the mock
    *   server.

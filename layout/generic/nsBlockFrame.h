@@ -443,6 +443,18 @@ class nsBlockFrame : public nsContainerFrame {
     AddStateBits(NS_BLOCK_HAS_LINE_CURSOR);
   }
 
+  void SetLineCursorForQuery(nsLineBox* aLine) {
+    MOZ_ASSERT(aLine, "must have a line");
+    MOZ_ASSERT(!mLines.empty(), "aLine isn't my line");
+    SetProperty(LineCursorPropertyQuery(), aLine);
+    AddStateBits(NS_BLOCK_HAS_LINE_CURSOR);
+  }
+
+  // Looks for aFrame on aNearLine, one of our normal lines, and on the lines
+  // next to it, and sets aLine to that line if found.
+  bool FindLineNear(nsLineBox* aNearLine, const nsIFrame* aFrame,
+                    LineIterator* aLine);
+
   nsLineBox* NewLineBox(nsIFrame* aFrame, bool aIsBlock) {
     return NS_NewLineBox(aFrame, aIsBlock);
   }
@@ -579,7 +591,7 @@ class nsBlockFrame : public nsContainerFrame {
 
  protected:
   nscoord GetAlignContentShift() const {
-    return IsContentAligned() ? GetProperty(AlignContentShift()) : 0;
+    return GetProperty(AlignContentShift());
   }
 
   /**
@@ -605,10 +617,12 @@ class nsBlockFrame : public nsContainerFrame {
     bool mNeedFloatManager;
     // [out] Whether reflowing resulted in use of an overflow-wrap break.
     bool mUsedOverflowWrap = false;
+    // [out] Whether line-clamp was applied during this trial.
+    bool mDidApplyLineClamp = false;
     // Settings for the current trial.
     bool mBalancing = false;
-    // Set when we are auto line clamping, driven by
-    // ReflowInput::mFlags::mDimensionsReadyForLineClampAuto
+    // Set when we are line clamping, driven by
+    // ReflowInput::mFlags::mDimensionsReadyForLineClamp
     bool mLineClamping = false;
     bool mShouldTrimInheritedBEndMargins = false;
     nscoord mInset = 0;
@@ -633,6 +647,7 @@ class nsBlockFrame : public nsContainerFrame {
       mBlockEndEdgeOfChildren = 0;
       mContainerWidth = 0;
       mUsedOverflowWrap = false;
+      mDidApplyLineClamp = false;
     }
 
     // Adjust the inset amount, and reset state for a new trial.
@@ -774,7 +789,7 @@ class nsBlockFrame : public nsContainerFrame {
   Maybe<LineClampTarget> FindLineClampAutoTarget(
       const ReflowInput& aReflowInput, nsBlockFrame* aLineClampRoot);
   Maybe<LineClampTarget> FindLineClampNumberedTarget(
-      nscoord aCollapsingBEndMargin, nsBlockFrame* aLineClampRoot) const;
+      nsBlockFrame* aLineClampRoot) const;
   void ApplyLineClamp(LineClampTarget aLineClampTarget,
                       nsBlockFrame* aLineClampRoot);
   // Helper for calling ApplyLineClamp with automatic and line-based sizing.
@@ -1217,6 +1232,11 @@ class nsBlockFrame : public nsContainerFrame {
   // ownership of all frames in the list.
   [[nodiscard]] nsFrameList* StealFloats();
 
+  // Return the last pushed float at the start of our floats list (not our
+  // pushed floats list), or nullptr if our floats list doesn't start with a
+  // pushed float.
+  nsIFrame* GetLastPushedFloat() const;
+
   // Return true if this frame has pushed floats.
   bool HasPushedFloats() const;
 
@@ -1240,6 +1260,11 @@ class nsBlockFrame : public nsContainerFrame {
 #ifdef DEBUG
   void VerifyLines(bool aFinalCheckOK);
   void VerifyOverflowSituation();
+
+  // Assert that pushed floats are at the start of our floats list, before any
+  // float whose placeholder is in this block.
+  void VerifyPushedFloatsAtStart() const;
+
   int32_t GetDepth() const;
 #endif
 

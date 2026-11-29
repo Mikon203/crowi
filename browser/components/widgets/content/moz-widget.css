@@ -5,7 +5,7 @@
 :host {
   display: flex;
   flex-direction: column;
-  contain: strict;
+  contain: size paint style;
   background: var(--card-background-color);
   border: var(--card-border);
   border-radius: var(--card-border-radius);
@@ -20,7 +20,7 @@
   box-shadow: var(--card-box-shadow-hover);
 }
 
-:host(:focus-within) {
+:host(:focus-within:state(focus-visible)) {
   outline: var(--focus-outline);
   outline-offset: var(--focus-outline-offset);
   box-shadow: var(--card-box-shadow-hover);
@@ -53,6 +53,7 @@
   flex: 1 1 auto;
   min-block-size: 0;
   position: relative;
+  contain: strict;
 }
 
 .content {
@@ -65,7 +66,7 @@
   background: var(--card-background-color);
 }
 
-iframe,
+::slotted(iframe),
 ::slotted(browser) {
   display: block;
   inline-size: 100%;
@@ -75,7 +76,7 @@ iframe,
 
 :host([padded]) {
   .widget {
-    gap: var(--space-medium);
+    gap: var(--space-xsmall);
     padding: var(--space-medium);
   }
 
@@ -83,7 +84,7 @@ iframe,
     --widget-header-padding: 0;
   }
 
-  iframe,
+  ::slotted(iframe),
   ::slotted(browser) {
     border-radius: var(--border-radius-medium);
   }
@@ -109,7 +110,7 @@ iframe,
   }
 }
 
-@media (forced-colors: active) {
+@media (forced-colors) {
   :host(:hover) {
     border-color: var(--border-color-interactive-hover);
   }

@@ -2,13 +2,16 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import { actionTypes as at } from "common/Actions.mjs";
 import {
   WIDGET_REGISTRY,
+  getHideAllTargets,
   getWidgetOrder,
   getWidgets,
   isWeatherAvailable,
   isWidgetAddable,
   isWidgetEnabled,
+  isWidgetUserEnabled,
   isWidgetToggleVisible,
   isWidgetsContainerVisible,
   resolveWidgetSize,
@@ -19,17 +22,34 @@ import {
   resolveSidebarWidget,
   hasContentAreaWidgets,
   isAllowedFrameUrl,
+  resolveWidgetEventSource,
+  resolveFrameVariant,
+  isRecordedFrameUserEvent,
   resolveWidgetFrame,
   resolvePrivacyBlankChance,
   resolvePrivacyMaxCount,
   resolvePrivacyDisplayCount,
   resolvePrivacyShowVpnMessages,
   resolvePrivacyCelebrationThreshold,
+  setWidgetEnabled,
+  setWidgetSize,
   PREF_WIDGETS_ORDER,
 } from "common/WidgetsRegistry.mjs";
 
 const registryIds = WIDGET_REGISTRY.map(w => w.id);
 const listsWidget = WIDGET_REGISTRY.find(w => w.id === "lists");
+const generatedWidget = {
+  id: "generated@mozilla.org",
+  extensionID: "generated@mozilla.org",
+  src: "moz-extension://uuid/widget.html",
+  name: "Tally",
+  validSizes: ["medium", "large"],
+  enabled: true,
+  size: "medium",
+  telemetryName: "generated",
+  generated: true,
+  systemEnabledPref: "widgets.generated.enabled",
+};
 
 describe("isWidgetToggleVisible", () => {
   it("is false when nothing enables it", () => {
@@ -290,7 +310,6 @@ describe("getWidgetOrder", () => {
       "privacy",
       "crossword",
       "pictureOfTheDay",
-      "stocks",
       "recentSearches",
       "horoscopes",
       "travel",
@@ -308,7 +327,6 @@ describe("getWidgetOrder", () => {
       "focusTimer",
       "privacy",
       "crossword",
-      "stocks",
       "recentSearches",
       "horoscopes",
       "travel",
@@ -317,8 +335,9 @@ describe("getWidgetOrder", () => {
     ]);
   });
 
-  it("filters out unknown IDs from the saved pref", () => {
+  it("keeps unknown IDs from the saved pref", () => {
     expect(getWidgetOrder("unknownWidget,lists,weather")).toEqual([
+      "unknownWidget",
       "lists",
       "weather",
       "pictureOfTheDay",
@@ -326,13 +345,20 @@ describe("getWidgetOrder", () => {
       "focusTimer",
       "privacy",
       "crossword",
-      "stocks",
       "recentSearches",
       "horoscopes",
       "travel",
       "solitaire",
       "wrexhamAFC",
     ]);
+  });
+
+  it("keeps an unknown ID once", () => {
+    expect(
+      getWidgetOrder("unknownWidget,lists,unknownWidget").filter(
+        id => id === "unknownWidget"
+      )
+    ).toHaveLength(1);
   });
 
   it("handles partial order with only one ID", () => {
@@ -351,7 +377,6 @@ describe("getWidgetOrder", () => {
       "weather",
       "privacy",
       "crossword",
-      "stocks",
       "recentSearches",
       "horoscopes",
       "travel",
@@ -380,7 +405,6 @@ describe("resolveWidgetOrder", () => {
       "clocks",
       "privacy",
       "crossword",
-      "stocks",
       "recentSearches",
       "horoscopes",
       "travel",
@@ -403,7 +427,6 @@ describe("resolveWidgetOrder", () => {
       "clocks",
       "privacy",
       "crossword",
-      "stocks",
       "recentSearches",
       "horoscopes",
       "travel",
@@ -426,7 +449,6 @@ describe("resolveWidgetOrder", () => {
       "clocks",
       "privacy",
       "crossword",
-      "stocks",
       "recentSearches",
       "horoscopes",
       "travel",
@@ -536,24 +558,6 @@ describe("isWidgetAddable", () => {
       })
     ).toBe(true);
   });
-
-  it.each([
-    ["widgets", { stocksEnabled: true }],
-    ["widgetsSettings", { stocksVisible: true }],
-  ])(
-    "makes stocks addable via %s despite its preffed-off default",
-    (type, payload) => {
-      const stocks = WIDGET_REGISTRY.find(w => w.id === "stocks");
-      const prefs = { [stocks.systemEnabledPref]: false, region: "US" };
-      expect(isWidgetAddable(stocks, prefs)).toBe(false);
-      expect(
-        isWidgetAddable(stocks, {
-          ...prefs,
-          trainhopConfig: { [type]: payload },
-        })
-      ).toBe(true);
-    }
-  );
 
   it.each([
     ["widgets", { recentSearchesEnabled: true }],
@@ -694,6 +698,93 @@ describe("isWidgetEnabled", () => {
         true
       )
     ).toBe(true);
+  });
+});
+
+describe("isWidgetUserEnabled", () => {
+  it("reads the enabled pref of a built-in widget", () => {
+    expect(
+      isWidgetUserEnabled(
+        { ...listsWidget, enabled: true },
+        { [listsWidget.enabledPref]: false }
+      )
+    ).toBe(false);
+    expect(
+      isWidgetUserEnabled(listsWidget, { [listsWidget.enabledPref]: true })
+    ).toBe(true);
+  });
+
+  it("reads the enabled field of an extension widget", () => {
+    expect(isWidgetUserEnabled(generatedWidget, {})).toBe(true);
+    expect(
+      isWidgetUserEnabled({ ...generatedWidget, enabled: false }, {})
+    ).toBe(false);
+  });
+});
+
+describe("isWidgetEnabled for an extension widget", () => {
+  it("follows its system pref and enabled field", () => {
+    let prefs = { "widgets.generated.enabled": true };
+    expect(isWidgetEnabled(generatedWidget, prefs, true)).toBe(true);
+    expect(isWidgetEnabled(generatedWidget, {}, true)).toBe(false);
+    expect(
+      isWidgetEnabled({ ...generatedWidget, enabled: false }, prefs, true)
+    ).toBe(false);
+  });
+});
+
+describe("setWidgetEnabled and setWidgetSize", () => {
+  it("set the prefs of a built-in widget", () => {
+    expect(setWidgetEnabled(listsWidget, false)).toMatchObject({
+      type: at.SET_PREF,
+      data: { name: listsWidget.enabledPref, value: false },
+      meta: { skipLocal: true },
+    });
+    expect(setWidgetSize(listsWidget, "large")).toMatchObject({
+      type: at.SET_PREF,
+      data: { name: listsWidget.sizePref, value: "large" },
+      meta: { skipLocal: true },
+    });
+  });
+
+  it("send WIDGETS_EXTENSIONS_SET for an extension widget", () => {
+    expect(setWidgetEnabled(generatedWidget, false)).toMatchObject({
+      type: at.WIDGETS_EXTENSIONS_SET,
+      data: { id: generatedWidget.id, enabled: false },
+      meta: { skipLocal: true },
+    });
+    expect(setWidgetSize(generatedWidget, "large")).toMatchObject({
+      type: at.WIDGETS_EXTENSIONS_SET,
+      data: { id: generatedWidget.id, size: "large" },
+      meta: { skipLocal: true },
+    });
+  });
+});
+
+describe("getHideAllTargets", () => {
+  it("carries each widget", () => {
+    expect(
+      getHideAllTargets(
+        [listsWidget, generatedWidget],
+        {},
+        {
+          [generatedWidget.id]: true,
+        }
+      )
+    ).toContainEqual({
+      widget: generatedWidget,
+      enabledPref: undefined,
+      telemetryName: "generated",
+      active: true,
+    });
+  });
+
+  it("skips an extension widget outside the row", () => {
+    expect(
+      getHideAllTargets([listsWidget, generatedWidget], {}, {}).map(
+        target => target.widget
+      )
+    ).toEqual([listsWidget]);
   });
 });
 
@@ -864,6 +955,10 @@ describe("resolveWidgetSize", () => {
         trainhopConfig: { widgets: { [privacy.trainhopSizeKey]: "large" } },
       })
     ).toBe("large");
+  });
+
+  it("returns the size field of an extension widget", () => {
+    expect(resolveWidgetSize(generatedWidget, {})).toBe("medium");
   });
 });
 
@@ -1154,7 +1249,7 @@ describe("getWidgets", () => {
     const src = "moz-extension://test/w.html";
     expect(
       getWidgets([extensionWidget], {
-        [extensionWidget.extensionID]: { src },
+        [extensionWidget.extensionID]: { id: extensionWidget.extensionID, src },
       })
     ).toEqual([{ ...extensionWidget, src }]);
   });
@@ -1163,6 +1258,16 @@ describe("getWidgets", () => {
     expect(getWidgets([listsWidget, extensionWidget], undefined)).toEqual([
       listsWidget,
     ]);
+  });
+
+  it("puts ExtensionWidgets entries no registry entry names last", () => {
+    let src = "moz-extension://test/w.html";
+    expect(
+      getWidgets([listsWidget, extensionWidget], {
+        [extensionWidget.extensionID]: { id: extensionWidget.extensionID, src },
+        [generatedWidget.id]: generatedWidget,
+      })
+    ).toEqual([listsWidget, { ...extensionWidget, src }, generatedWidget]);
   });
 });
 
@@ -1469,7 +1574,6 @@ describe("WIDGET_REGISTRY customize panel fields", () => {
     weather: "WEATHER",
     privacy: "WIDGET_PRIVACY",
     crossword: "WIDGET_CROSSWORD",
-    stocks: "WIDGET_STOCKS",
     recentSearches: "WIDGET_RECENT_SEARCHES",
     horoscopes: "WIDGET_HOROSCOPES",
     travel: "WIDGET_TRAVEL",
@@ -1527,5 +1631,42 @@ describe("isWeatherAvailable", () => {
         trainhopConfig: { widgetsSettings: { weatherVisible: true } },
       })
     ).toBe(true);
+  });
+});
+
+describe("resolveWidgetEventSource", () => {
+  it("is iframe for framed widgets and widget otherwise", () => {
+    const byId = id => WIDGET_REGISTRY.find(w => w.id === id);
+    expect(resolveWidgetEventSource(byId("travel"))).toBe("iframe");
+    expect(resolveWidgetEventSource(byId("crossword"))).toBe("iframe");
+    expect(resolveWidgetEventSource(byId("lists"))).toBe("widget");
+  });
+});
+
+describe("framed widget telemetry allowlists", () => {
+  const travel = WIDGET_REGISTRY.find(w => w.id === "travel");
+  const lists = WIDGET_REGISTRY.find(w => w.id === "lists");
+
+  it("records only listed variants", () => {
+    expect(resolveFrameVariant(travel, "lagoon")).toBe("lagoon");
+    expect(resolveFrameVariant(travel, "london")).toBeUndefined();
+    expect(resolveFrameVariant(lists, "lagoon")).toBeUndefined();
+  });
+
+  it("records only listed user_actions and action_values", () => {
+    const ok = payload => isRecordedFrameUserEvent(travel, payload);
+    expect(ok({ user_action: "search_open", action_value: "beach" })).toBe(
+      true
+    );
+    expect(ok({ user_action: "search_open" })).toBe(true);
+    expect(ok({ user_action: "route_swap" })).toBe(true);
+    expect(ok({ user_action: "route_swap", action_value: "cars" })).toBe(false);
+    expect(ok({ user_action: "search_submit", action_value: "london" })).toBe(
+      false
+    );
+    expect(ok({ user_action: "constructor" })).toBe(false);
+    expect(isRecordedFrameUserEvent(lists, { user_action: "route_swap" })).toBe(
+      false
+    );
   });
 });

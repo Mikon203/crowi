@@ -40,6 +40,12 @@ devtools-settings-tool-antitracking =
 # what the toolbox is currently debugging.
 devtools-settings-tool-not-supported = Not supported for current toolbox target
 
+## Additional Tools section. Each checkbox enables or disables a tool
+## provided by an add-on.
+
+devtools-settings-additional-tools =
+    .label = Developer Tools installed by add-ons
+
 ## Toolbox Buttons section. Each checkbox shows or hides a button in the
 ## DevTools toolbox toolbar.
 
@@ -98,6 +104,20 @@ devtools-settings-webconsole =
 devtools-settings-webconsole-split-console =
     .label = Enable Split Console
     .title = Open Split Console with the Escape Key
+
+## Themes section.
+
+devtools-settings-themes =
+    .label = Themes
+
+# Accessible name for the group of buttons choosing the color theme used by
+# DevTools.
+devtools-settings-theme =
+    .aria-label = Theme
+
+# Follows the operating system's light or dark preference.
+devtools-settings-theme-auto =
+    .label = Auto
 
 ## Inspector section, configuring the page inspector.
 
@@ -161,6 +181,24 @@ devtools-settings-inspector-color-unit-hwb =
 devtools-settings-inspector-color-unit-name =
     .label = Color Names
 
+## Network Monitor section.
+
+devtools-settings-netmonitor =
+    .label = Network Monitor
+
+devtools-settings-netmonitor-body-limit-label = Maximum request and response body size (set to 0 for unlimited):
+devtools-settings-netmonitor-body-limit-tooltip =
+    .title = Request or response bodies which exceed the specified size will be truncated when displayed or downloaded in the Network Monitor. Set to 0 to have no limitation.
+# Shown in place of the body size limit when it's set to 0.
+devtools-settings-netmonitor-body-limit-unlimited = Unlimited
+
+devtools-settings-netmonitor-body-limit-edit =
+    .title = Edit the maximum request/response body size.
+devtools-settings-netmonitor-body-limit-reset =
+    .title = Restore the default value for maximum request/response body size.
+devtools-settings-netmonitor-body-limit-save =
+    .title = Set the current input value as maximum request/response body size.
+
 ## Style Editor section, configuring the CSS Style Editor.
 
 devtools-settings-styleeditor =
@@ -182,6 +220,62 @@ devtools-settings-screenshot-clipboard =
 devtools-settings-screenshot-audio =
     .label = Play camera shutter sound
     .title = Enables the camera audio sound when taking screenshot
+
+## Local Mode section, which lets the user load local folders from https
+## URLs.
+
+devtools-settings-local-mode =
+    .label = Local Mode
+    .description = Local Mode allows you to load local files via https URL without any external dependency. The URLs can only be loaded from tabs with DevTools opened.
+
+devtools-settings-local-mode-local-only =
+    .message = Local Mode only works locally and is disabled when debugging remote contexts
+
+# Input for the domain, e.g. firefox.localhost, that loads a local folder.
+devtools-settings-local-mode-origin =
+    .label = Custom domain
+    .placeholder = Origin for the local mapping
+
+# Errors shown under a mapping's domain input.
+devtools-settings-local-mode-origin-conflict = This origin conflicts with another existing mapping
+devtools-settings-local-mode-origin-invalid = This origin is invalid
+
+# Label for the folder whose files are served at the custom domain.
+devtools-settings-local-mode-folder = Local folder:
+
+devtools-settings-local-mode-choose-folder =
+    .label = Browse…
+    .title = Choose a local folder to serve this mapping
+
+devtools-settings-local-mode-navigate =
+    .title = Navigate to this mapping URL
+
+devtools-settings-local-mode-enable =
+    .label = Enable
+    .title = Toggle this local mapping
+
+devtools-settings-local-mode-disable =
+    .label = Disable
+    .title = Toggle this local mapping
+
+devtools-settings-local-mode-remove =
+    .label = Remove local mapping
+
+# Message of the dialog asking the user to confirm removing a mapping.
+# Variables:
+#   $mappingOrigin (String): The domain of the mapping, e.g. firefox.localhost.
+devtools-settings-local-mode-confirm-removal = Do you want to remove “{ $mappingOrigin }” mapping?
+
+devtools-settings-local-mode-add =
+    .label = Add a new local mapping
+
+# Title of the dialog for picking a mapping's local folder.
+# Variables:
+#   $url (String): The URL of the mapping being configured.
+devtools-settings-local-mode-folder-picker-title = Choose local mode folder for: { $url }
+
+# Error shown when a mapping's local folder is missing or invalid.
+devtools-settings-local-mode-folder-invalid = This folder doesn’t exist, or is invalid.
 
 ## Editor Preferences section, configuring the source editors used across
 ## DevTools.

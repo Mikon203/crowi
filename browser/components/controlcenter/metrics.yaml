@@ -238,6 +238,22 @@ trustpanel:
           The newly selected HTTPS-Only Mode setting for the site: "on", "off"
           or "off-temporarily".
         type: string
+  tracker_count_toggled:
+    type: event
+    description: |
+      Event to record when a user toggles the tracker count through the Trust
+      Panel. Changes made outside the Trust Panel are not recorded.
+    bugs: *trustpanel_bugs
+    data_reviews: *trustpanel_data_reviews
+    notification_emails: *trustpanel_emails
+    expires: never
+    data_sensitivity:
+      - interaction
+    extra_keys:
+      enabled:
+        description: >
+          Whether the tracker count was enabled by this toggle.
+        type: boolean
   tracker_list_opened:
     type: event
     description: |
@@ -251,6 +267,20 @@ trustpanel:
     data_sensitivity:
       - interaction
     expires: never
+  site_issue_opened:
+    type: event
+    description: |
+      Event to record when a user opens the redesigned Trust Panel's
+      "Site not working?" subview through the "Fix site issue" button of the
+      main view.
+    bugs:
+      - https://bugzil.la/2094742
+    data_reviews:
+      - https://bugzil.la/2094742
+    notification_emails: *trustpanel_emails
+    data_sensitivity:
+      - interaction
+    expires: never
   closed:
     type: event
     description: |
@@ -260,8 +290,10 @@ trustpanel:
       with trustpanel.opened
     bugs:
       - https://bugzil.la/2069506
+      - https://bugzil.la/2094742
     data_reviews:
       - https://bugzil.la/2069506
+      - https://bugzil.la/2094742
     data_sensitivity:
       - interaction
     notification_emails: *trustpanel_emails
@@ -279,8 +311,9 @@ trustpanel:
           acting on it, "navigated" when the page navigated away, or the action
           taken, one of "etpToggled", "siteDataCleared",
           "clearSiteDataCancelled", "pageInfoOpened", "certExceptionRemoved",
-          "httpsOnlyChanged", "privacySettingsOpened", "smartblockToggled" and
-          "monitorOpened".
+          "httpsOnlyChanged", "privacySettingsOpened", "smartblockToggled",
+          "monitorOpened" and "reportSent" (a Report Broken Site report was
+          sent from the panel).
         type: string
       duration_ms:
         description: >

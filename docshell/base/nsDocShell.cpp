@@ -1302,6 +1302,60 @@ static Navigation* NavigationOfDocument(Document* aDocument) {
   return inner ? inner->Navigation() : nullptr;
 }
 
+// https://html.spec.whatwg.org/#navigate-to-a-javascript:-url
+// javascript: URL loads don't go through the parent process, so the loading
+// entry is created here. The Navigation API entries of the new document are
+// those of the previous document with the replaced entry swapped for the new
+// one.
+static LoadingSessionHistoryInfo CreateLoadingEntryForJavascriptURL(
+    SessionHistoryInfo* aActiveEntry, Document& aOldDocument,
+    Document& aNewDocument) {
+  nsIURI* uri =
+      aActiveEntry ? aActiveEntry->GetURI() : aNewDocument.GetDocumentURI();
+  nsAutoString contentType;
+  aNewDocument.GetContentType(contentType);
+  SessionHistoryInfo info(uri, aNewDocument.NodePrincipal(),
+                          aNewDocument.NodePrincipal(),
+                          aNewDocument.PartitionedPrincipal(),
+                          aActiveEntry ? aActiveEntry->GetPolicyContainer()
+                                       : aOldDocument.GetPolicyContainer(),
+                          NS_ConvertUTF16toUTF8(contentType));
+  if (aActiveEntry) {
+    info.NavigationKey() = aActiveEntry->NavigationKey();
+    const nsCOMPtr<nsIReferrerInfo> referrerInfo =
+        aActiveEntry->GetReferrerInfo();
+    info.SetReferrerInfo(referrerInfo);
+    info.SetName(aActiveEntry->GetName());
+  }
+
+  LoadingSessionHistoryInfo loadingEntry(info);
+  loadingEntry.mTriggeringNavigationType = Some(NavigationType::Replace);
+  loadingEntry.mReplacesActiveEntry = !!aActiveEntry;
+
+  loadingEntry.mPreviousEntry =
+      PreviousSessionHistoryInfo::CreateValidatedPreviousEntry(
+          aNewDocument, aOldDocument, aActiveEntry);
+
+  // The old document might not have entries, in which case the new entry gets
+  // appended.
+  bool replaced = false;
+  if (RefPtr<Navigation> navigation = NavigationOfDocument(&aOldDocument)) {
+    nsTArray<RefPtr<NavigationHistoryEntry>> oldEntries;
+    navigation->Entries(oldEntries);
+    for (const auto& entry : oldEntries) {
+      const bool isReplaced =
+          entry->SessionHistoryInfo()->NavigationKey() == info.NavigationKey();
+      replaced |= isReplaced;
+      loadingEntry.mContiguousEntries.AppendElement(
+          isReplaced ? info : *entry->SessionHistoryInfo());
+    }
+  }
+  if (!replaced) {
+    loadingEntry.mContiguousEntries.AppendElement(info);
+  }
+  return loadingEntry;
+}
+
 void nsDocShell::FirePageSwapWithoutTransition(
     const mozilla::dom::SessionHistoryInfo* aPageSwapTargetInfo,
     NavigationType aNavigationType) {
@@ -3557,6 +3611,11 @@ nsDocShell::DisplayLoadError(nsresult aError, nsIURI* aURI,
     // CSP error
     cssClass.AssignLiteral("neterror");
     error = "cspBlocked";
+  } else if (NS_ERROR_CONNECTION_ALLOWLIST_VIOLATION == aError) {
+    cssClass.AssignLiteral("neterror");
+    error = "blockedByConnectionAllowlist";
+    // TODO(Bug 2089542): Update strings
+    errorDescriptionID = "blockedByCORP";
   } else if (NS_ERROR_XFO_VIOLATION == aError) {
     // XFO error
     cssClass.AssignLiteral("neterror");
@@ -3810,6 +3869,9 @@ nsDocShell::DisplayLoadError(nsresult aError, nsIURI* aURI,
         break;
       case NS_ERROR_BASIC_HTTP_AUTH_DISABLED:
         error = "basicHttpAuthDisabled";
+        break;
+      case NS_ERROR_HTTP_AUTH_SCHEME_DISABLED:
+        error = "httpAuthSchemeDisabled";
         break;
       default:
         break;
@@ -4095,6 +4157,14 @@ nsresult nsDocShell::ReloadNavigable(
     return NS_OK;  // JS may not handle returning of an error code
   }
 
+  // Determine extra internal load flags which should be used for this reload
+  // based on `aReloadFlags`.
+  uint32_t internalLoadFlags = INTERNAL_LOAD_FLAGS_NONE;
+  if (aReloadFlags & LOAD_FLAGS_BYPASS_CLASSIFIER) {
+    internalLoadFlags |= INTERNAL_LOAD_FLAGS_BYPASS_CLASSIFIER;
+    aReloadFlags &= ~LOAD_FLAGS_BYPASS_CLASSIFIER;
+  }
+
   NS_ASSERTION(((aReloadFlags & INTERNAL_LOAD_FLAGS_LOADURI_SETUP_FLAGS) == 0),
                "Reload command not updated to use load flags!");
   NS_ASSERTION((aReloadFlags & EXTRA_LOAD_FLAGS) == 0,
@@ -4183,8 +4253,8 @@ nsresult nsDocShell::ReloadNavigable(
 
     ContentChild::GetSingleton()->SendNotifyOnHistoryReload(
         mBrowsingContext, aReloadFlags,
-        [docShell, doc, loadType, browsingContext, currentURI, referrerInfo,
-         loadGroup, stopDetector](
+        [docShell, doc, loadType, internalLoadFlags, browsingContext,
+         currentURI, referrerInfo, loadGroup, stopDetector](
             std::tuple<bool, Maybe<NotNull<RefPtr<nsDocShellLoadState>>>>&&
                 aResult) MOZ_CAN_RUN_SCRIPT {
           auto scopeExit = MakeScopeExit([loadGroup, stopDetector]() {
@@ -4215,13 +4285,14 @@ nsresult nsDocShell::ReloadNavigable(
                 gSHLog, LogLevel::Debug,
                 ("nsDocShell %p Reload - LoadHistoryEntry", docShell.get()));
             loadState.ref()->SetNotifiedBeforeUnloadListeners(true);
+            loadState.ref()->SetInternalLoadFlag(internalLoadFlags);
             docShell->LoadHistoryEntry(MOZ_KnownLive(loadState.ref().get()),
                                        loadType);
           } else {
             MOZ_LOG(gSHLog, LogLevel::Debug,
                     ("nsDocShell %p ReloadDocument", docShell.get()));
             ReloadDocument(docShell, doc, loadType, browsingContext, currentURI,
-                           referrerInfo,
+                           referrerInfo, internalLoadFlags,
                            /* aNotifiedBeforeUnloadListeners */ true);
           }
         },
@@ -4238,6 +4309,7 @@ nsresult nsDocShell::ReloadNavigable(
       if (loadState.isSome()) {
         MOZ_LOG(gSHLog, LogLevel::Debug,
                 ("nsDocShell %p Reload - LoadHistoryEntry", this));
+        loadState.ref()->SetInternalLoadFlag(internalLoadFlags);
         LoadHistoryEntry(MOZ_KnownLive(loadState.ref().get()), loadType);
       } else {
         MOZ_LOG(gSHLog, LogLevel::Debug,
@@ -4246,7 +4318,8 @@ nsresult nsDocShell::ReloadNavigable(
         RefPtr<BrowsingContext> bc = mBrowsingContext;
         nsCOMPtr<nsIURI> currentURI = mCurrentURI;
         nsCOMPtr<nsIReferrerInfo> referrerInfo = mReferrerInfo;
-        ReloadDocument(this, doc, loadType, bc, currentURI, referrerInfo);
+        ReloadDocument(this, doc, loadType, bc, currentURI, referrerInfo,
+                       internalLoadFlags);
       }
     }
   }
@@ -4270,13 +4343,14 @@ nsresult nsDocShell::ReloadDocument(nsDocShell* aDocShell, Document* aDocument,
                                     BrowsingContext* aBrowsingContext,
                                     nsIURI* aCurrentURI,
                                     nsIReferrerInfo* aReferrerInfo,
+                                    uint32_t aInternalLoadFlags,
                                     bool aNotifiedBeforeUnloadListeners) {
   if (!aDocument) {
     return NS_OK;
   }
 
   // Do not inherit owner from document
-  uint32_t flags = INTERNAL_LOAD_FLAGS_NONE;
+  uint32_t flags = aInternalLoadFlags;
   nsAutoString srcdoc;
   nsIURI* baseURI = nullptr;
   nsCOMPtr<nsIURI> originalURI;
@@ -4602,7 +4676,7 @@ nsDocShell::Destroy() {
     const char* msg = mItemType == typeContent
                           ? NS_WEBNAVIGATION_DESTROY
                           : NS_CHROME_WEBNAVIGATION_DESTROY;
-    serv->NotifyObservers(GetAsSupports(this), msg, nullptr);
+    serv->NotifyWhenScriptSafe(GetAsSupports(this), msg, nullptr);
   }
 
   mIsBeingDestroyed = true;
@@ -4819,12 +4893,6 @@ nsDocShell::SetDimensions(DimensionRequest&& /*aRequest*/) {
 }
 
 NS_IMETHODIMP
-nsDocShell::GetDimensions(DimensionKind /*aDimensionKind*/, int32_t* /*aX*/,
-                          int32_t* /*aY*/, int32_t* /*aCX*/, int32_t* /*aCY*/) {
-  return NS_ERROR_NOT_IMPLEMENTED;
-}
-
-NS_IMETHODIMP
 nsDocShell::GetParentWidget(nsIWidget** aParentWidget) {
   NS_ENSURE_ARG_POINTER(aParentWidget);
 
@@ -4994,32 +5062,16 @@ nsDocShell::GetMainWidget(nsIWidget** aMainWidget) {
   return GetParentWidget(aMainWidget);
 }
 
-NS_IMETHODIMP
-nsDocShell::GetTitle(nsAString& aTitle) {
-  aTitle = mTitle;
-  return NS_OK;
-}
-
-NS_IMETHODIMP
-nsDocShell::SetTitle(const nsAString& aTitle) {
+void nsDocShell::SetTitle(const nsAString& aTitle) {
   // Avoid unnecessary updates of the title if the URI and the title haven't
   // changed.
   if (mTitleValidForCurrentURI && mTitle == aTitle) {
-    return NS_OK;
+    return;
   }
 
   // Store local title
   mTitle = aTitle;
   mTitleValidForCurrentURI = true;
-
-  // When title is set on the top object it should then be passed to the
-  // tree owner.
-  if (mBrowsingContext->IsTop()) {
-    nsCOMPtr<nsIBaseWindow> treeOwnerAsWin(do_QueryInterface(mTreeOwner));
-    if (treeOwnerAsWin) {
-      treeOwnerAsWin->SetTitle(aTitle);
-    }
-  }
 
   if (mCurrentURI && mLoadType != LOAD_ERROR_PAGE) {
     UpdateGlobalHistoryTitle(mCurrentURI);
@@ -5029,8 +5081,6 @@ nsDocShell::SetTitle(const nsAString& aTitle) {
   if (mLoadType != LOAD_BYPASS_HISTORY && mLoadType != LOAD_ERROR_PAGE) {
     SetTitleOnHistoryEntry(true);
   }
-
-  return NS_OK;
 }
 
 void nsDocShell::SetTitleOnHistoryEntry(bool aUpdateEntryInSessionHistory) {
@@ -6382,6 +6432,7 @@ nsresult nsDocShell::FilterStatusForErrorPage(
       aStatus == NS_ERROR_NET_HTTP2_SENT_GOAWAY ||
       aStatus == NS_ERROR_NET_HTTP3_PROTOCOL_ERROR ||
       aStatus == NS_ERROR_BASIC_HTTP_AUTH_DISABLED ||
+      aStatus == NS_ERROR_HTTP_AUTH_SCHEME_DISABLED ||
       aStatus == NS_ERROR_DOM_BAD_URI || aStatus == NS_ERROR_FILE_NOT_FOUND ||
       aStatus == NS_ERROR_FILE_ACCESS_DENIED ||
       aStatus == NS_ERROR_CORRUPTED_CONTENT ||
@@ -6520,8 +6571,10 @@ nsresult nsDocShell::EndPageLoad(nsIChannel* aChannel, nsresult aStatus) {
     // this particular error can happen asynchronously.
     // Bug 1629201 is filed for having much clearer decision making around
     // which cases need error events.
-    bool fireFrameErrorEvent = (aStatus == NS_ERROR_CONTENT_BLOCKED_SHOW_ALT ||
-                                aStatus == NS_ERROR_CONTENT_BLOCKED);
+    bool fireFrameErrorEvent =
+        (aStatus == NS_ERROR_CONTENT_BLOCKED_SHOW_ALT ||
+         aStatus == NS_ERROR_CONTENT_BLOCKED ||
+         aStatus == NS_ERROR_CONNECTION_ALLOWLIST_VIOLATION);
     UnblockEmbedderLoadEventForFailure(fireFrameErrorEvent);
 
     bool skippedUnknownProtocolNavigation = false;
@@ -7228,6 +7281,18 @@ nsresult nsDocShell::CreateDocumentViewer(const nsACString& aContentType,
   nsCOMPtr<nsIChannel> failedChannel = mFailedChannel;
   nsCOMPtr<nsIURI> failedURI;
 
+  if (const nsCOMPtr<nsIScriptChannel> scriptChannel =
+          do_QueryInterface(aOpenedChannel);
+      scriptChannel && mBrowsingContext->Top()->GetHasSessionHistory()) {
+    MOZ_ASSERT(mDocumentViewer && mDocumentViewer->GetDocument(),
+               "javascript: URLs evaluate in the active document");
+    SetLoadingSessionHistoryInfo(
+        CreateLoadingEntryForJavascriptURL(mActiveEntry.get(),
+                                           *mDocumentViewer->GetDocument(),
+                                           *viewer->GetDocument()),
+        !mActiveEntry);
+  }
+
   // https://html.spec.whatwg.org/#finalize-a-cross-document-navigation
   // 9. If entryToReplace is null, then: ...
   //    Otherwise: ...
@@ -7235,15 +7300,21 @@ nsresult nsDocShell::CreateDocumentViewer(const nsACString& aContentType,
   //         entryToReplace's document state's origin, then set
   //         historyEntry's navigation API key to entryToReplace's
   //         navigation API key.
+  //
+  // Check that the top BC has session history, as without it the parent doesn't
+  // track the active entry and so can't reuse the key, which would leave us out
+  // of sync with the contiguous entries it sends.
   bool isReplace =
       mActiveEntry && mLoadingEntry &&
+      mBrowsingContext->Top()->GetHasSessionHistory() &&
       mLoadingEntry->mTriggeringNavigationType
           .map([](auto type) { return type == NavigationType::Replace; })
           .valueOr(false);
   if (isReplace) {
-    nsCOMPtr<nsIURI> uri = mActiveEntry->GetURIOrInheritedForAboutBlank();
+    nsCOMPtr<nsIURI> uri =
+        mActiveEntry->GetURIOrInheritedForAboutBlankOrSrcdoc();
     nsCOMPtr<nsIURI> targetURI =
-        mLoadingEntry->mInfo.GetURIOrInheritedForAboutBlank();
+        mLoadingEntry->mInfo.GetURIOrInheritedForAboutBlankOrSrcdoc();
     bool sameOrigin =
         NS_SUCCEEDED(nsContentUtils::GetSecurityManager()->CheckSameOriginURI(
             targetURI, uri, false, false));
@@ -7490,7 +7561,7 @@ nsresult nsDocShell::SetupNewViewer(nsIDocumentViewer* aNewViewer,
   bool isUnderHiddenEmbedderElement = false;
   // Ensure that the content viewer is destroyed *after* the GC - bug 71515
   nsCOMPtr<nsIDocumentViewer> viewer = mDocumentViewer;
-  if (viewer) {
+  if (viewer && viewer->GetDocument()) {
     // Stop any activity that may be happening in the old document before
     // releasing it...
     viewer->Stop();
@@ -7504,6 +7575,13 @@ nsresult nsDocShell::SetupNewViewer(nsIDocumentViewer* aNewViewer,
 
     viewer->Close();
     aNewViewer->SetPreviousViewer(viewer);
+
+    // A load that completed in the meantime takes precedence over this one.
+    if (mDocumentViewer != viewer) {
+      aNewViewer->Close();
+      aNewViewer->Destroy();
+      return NS_ERROR_ABORT;
+    }
   }
 
   mDocumentViewer = nullptr;
@@ -8243,6 +8321,10 @@ nsresult nsDocShell::HandleSameDocumentNavigation(
     destinationNavigationAPIState = navigationAPIState;
   }
 
+  // After firing the navigate event, we no longer need the source element.
+  // So we take ownership of it here to avoid keeping it alive too long.
+  RefPtr<Element> sourceElement = aLoadState->TakeSourceElement();
+
   if (nsCOMPtr<nsPIDOMWindowInner> window = doc->GetInnerWindow(); window) {
     if (!aState.mHistoryNavBetweenSameDoc) {
       // https://html.spec.whatwg.org/#navigate-fragid
@@ -8250,7 +8332,6 @@ nsresult nsDocShell::HandleSameDocumentNavigation(
       if (RefPtr<Navigation> navigation = window->Navigation()) {
         AutoJSAPI jsapi;
         if (jsapi.Init(window)) {
-          RefPtr<Element> sourceElement = aLoadState->GetSourceElement();
           // Step 4
           RefPtr apiMethodTracker = aLoadState->GetNavigationAPIMethodTracker();
           bool shouldContinue = navigation->FirePushReplaceReloadNavigateEvent(
@@ -9019,6 +9100,10 @@ nsresult nsDocShell::InternalLoad(nsDocShellLoadState* aLoadState,
     ResetOngoingNavigation(Nothing());
   }
 
+  // After firing the navigate event, we no longer need the source element.
+  // So we take ownership of it here to avoid keeping it alive too long.
+  RefPtr<Element> sourceElement = aLoadState->TakeSourceElement();
+
   // 22. If all of the following are true:
   //    * userInvolvement is not "browser UI";
   //    * navigable's active document's origin is same origin-domain with
@@ -9040,8 +9125,6 @@ nsresult nsDocShell::InternalLoad(nsDocShellLoadState* aLoadState,
       if (RefPtr<Navigation> navigation = window->Navigation()) {
         AutoJSAPI jsapi;
         if (jsapi.Init(window)) {
-          RefPtr<Element> sourceElement = aLoadState->GetSourceElement();
-
           // 22.2 Let entryListForFiring be formDataEntryList if
           //      documentResource is a POST resource; otherwise, null.
           RefPtr<FormData> formData = aLoadState->GetFormDataEntryList();
@@ -9579,9 +9662,7 @@ nsIPrincipal* nsDocShell::GetInheritedPrincipal(
       nsCOMPtr<nsIClassOfService> cos(do_QueryInterface(channel));
       if (cos) {
         cos->AddClassFlags(nsIClassOfService::UrgentStart);
-        if (StaticPrefs::dom_document_priority_incremental()) {
-          cos->SetIncremental(true);
-        }
+        cos->SetIncremental(true);
       }
     }
   }
@@ -9983,8 +10064,7 @@ nsresult nsDocShell::DoURILoad(nsDocShellLoadState* aLoadState,
     return mBrowsingContext->GetParentWindowContext();
   };
 
-  if (StaticPrefs::dom_security_trusted_types_enabled() &&
-      aLoadState->URI()->SchemeIs("javascript")) {
+  if (aLoadState->URI()->SchemeIs("javascript")) {
     if (WindowContext* sourceWindowContext = getSourceWindowContext()) {
       RefPtr<nsGlobalWindowInner> window =
           sourceWindowContext->GetInnerWindow();
@@ -10102,27 +10182,7 @@ nsresult nsDocShell::DoURILoad(nsDocShellLoadState* aLoadState,
                "DoURILoad thinks this is a document and InternalLoad does not");
   }
 
-  // We want to inherit aLoadState->PrincipalToInherit() when:
-  // 1. ChannelShouldInheritPrincipal returns true.
-  // 2. aLoadState->URI() is not data: URI, or data: URI is not
-  //    configured as unique opaque origin.
-  bool inheritPrincipal = false;
-
   nsCOMPtr<nsIURI> uri = aLoadState->URI();
-  if (aLoadState->PrincipalToInherit()) {
-    bool isSrcdoc =
-        aLoadState->HasInternalLoadFlags(INTERNAL_LOAD_FLAGS_IS_SRCDOC);
-    bool inheritAttrs = nsContentUtils::ChannelShouldInheritPrincipal(
-        aLoadState->PrincipalToInherit(), uri,
-        true,  // aInheritForAboutBlank
-        isSrcdoc);
-
-    inheritPrincipal = inheritAttrs && !uri->SchemeIs("data");
-  }
-
-  MOZ_ASSERT_IF(NS_IsAboutBlankAllowQueryAndFragment(uri) &&
-                    aLoadState->PrincipalToInherit(),
-                inheritPrincipal);
   // See https://bugzilla.mozilla.org/show_bug.cgi?id=1736570
   const bool doInitialSyncLoad = ShouldDoInitialAboutBlankSyncLoad(
       uri, aLoadState, aLoadState->PrincipalToInherit());
@@ -10247,17 +10307,10 @@ nsresult nsDocShell::DoURILoad(nsDocShellLoadState* aLoadState,
     return NS_ERROR_FAILURE;
   }
 
-  uint32_t sandboxFlags = mBrowsingContext->GetSandboxFlags();
-  nsSecurityFlags securityFlags =
-      nsILoadInfo::SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL;
-
-  if (mLoadType == LOAD_ERROR_PAGE) {
-    securityFlags |= nsILoadInfo::SEC_LOAD_ERROR_PAGE;
-  }
-
-  if (inheritPrincipal) {
-    securityFlags |= nsILoadInfo::SEC_FORCE_INHERIT_PRINCIPAL;
-  }
+  const nsSecurityFlags securityFlags =
+      DocumentLoadListener::SecurityFlagsForLoadInfo(aLoadState);
+  const uint32_t sandboxFlags = DocumentLoadListener::EffectiveSandboxFlags(
+      mBrowsingContext->GetSandboxFlags(), securityFlags);
 
   // Must never have a parent for TYPE_DOCUMENT loads
   MOZ_ASSERT_IF(contentPolicyType == nsIContentPolicy::TYPE_DOCUMENT,
@@ -11202,22 +11255,13 @@ nsresult nsDocShell::AddState(JS::Handle<JS::Value> aData,
 
   // Don't clobber the load type of an existing network load.
   Maybe<AutoRestore<uint32_t>> loadTypeResetter;
-  if (StaticPrefs::
-          docshell_shistory_sameDocumentNavigationOverridesLoadType() &&
-      !document->NodePrincipal()->IsURIInPrefList(
-          "docshell.shistory.sameDocumentNavigationOverridesLoadType."
-          "forceDisable")) {
+  if (JustStartedNetworkLoad() ||
+      (StaticPrefs::
+           docshell_shistory_sameDocumentNavigationOverridesLoadType() &&
+       !document->NodePrincipal()->IsURIInPrefList(
+           "docshell.shistory.sameDocumentNavigationOverridesLoadType."
+           "forceDisable"))) {
     loadTypeResetter.emplace(mLoadType);
-  }
-
-  // pushState effectively becomes replaceState when we've started a network
-  // load but haven't adopted its document yet.  This mirrors what we do with
-  // changes to the hash at this stage of the game.
-  if (JustStartedNetworkLoad()) {
-    if (!loadTypeResetter.isSome()) {
-      loadTypeResetter.emplace(mLoadType);
-    }
-    aReplace = true;
   }
 
   // Step A: Serialize aData using structured clone.
@@ -11351,7 +11395,13 @@ nsresult nsDocShell::UpdateURLAndHistory(
   // Implements
   // https://html.spec.whatwg.org/multipage/history.html#url-and-history-update-steps
   MOZ_ASSERT(aHistoryHandling != NavigationHistoryBehavior::Auto);
-  bool isReplace = aHistoryHandling == NavigationHistoryBehavior::Replace;
+
+  // 4. If document's is initial about:blank is true, then set historyHandling
+  //    to "replace".
+  //
+  // Also, if there is no session history, always treat it as a replace.
+  bool isReplace = aHistoryHandling == NavigationHistoryBehavior::Replace ||
+                   aDocument->IsInitialDocument() || !mActiveEntry;
 
   // If we have a pending title change, handle it before creating a new entry.
   aDocument->DoNotifyPossibleTitleChange();
@@ -11359,7 +11409,6 @@ nsresult nsDocShell::UpdateURLAndHistory(
   // Step 2, if aReplace is false: Create a new entry in the session
   // history. This will erase all SHEntries after the new entry and make this
   // entry the current one.
-  NS_ENSURE_TRUE(mActiveEntry || isReplace, NS_ERROR_FAILURE);
 
   // If this push/replaceState changed the document's current URI and the new
   // URI differs from the old URI in more than the hash, or if the old
@@ -11638,9 +11687,10 @@ void nsDocShell::MaybeFireTraverseHistory(nsDocShellLoadState* aLoadState) {
     return;
   }
 
-  nsCOMPtr activeURI = mActiveEntry->GetURIOrInheritedForAboutBlank();
-  nsCOMPtr<nsIURI> loadingURI = aLoadState->GetLoadingSessionHistoryInfo()
-                                    ->mInfo.GetURIOrInheritedForAboutBlank();
+  nsCOMPtr activeURI = mActiveEntry->GetURIOrInheritedForAboutBlankOrSrcdoc();
+  nsCOMPtr<nsIURI> loadingURI =
+      aLoadState->GetLoadingSessionHistoryInfo()
+          ->mInfo.GetURIOrInheritedForAboutBlankOrSrcdoc();
   if (NS_FAILED(nsContentUtils::GetSecurityManager()->CheckSameOriginURI(
           activeURI, loadingURI,
           /*reportError=*/false,
@@ -13363,10 +13413,12 @@ void nsDocShell::MoveLoadingToActiveEntry(bool aExpired, uint32_t aCacheKey,
         // Needed to pass various history length WPTs.
         mBrowsingContext->SetActiveSessionHistoryEntry(
             mozilla::Nothing(), mActiveEntry.get(), previousActiveEntry.get(),
-            mLoadType,
-            /* aUpdatedCacheKey = */ 0, false);
+            mLoadType, /* aUpdatedCacheKey = */ 0);
       }
-      if (!(previousActiveEntry && previousActiveEntry->IsTransient())) {
+      if (loadingEntry->mReplacesActiveEntry) {
+        MOZ_ASSERT(previousActiveEntry);
+        mBrowsingContext->ReplaceActiveSessionHistoryEntry(mActiveEntry.get());
+      } else if (!(previousActiveEntry && previousActiveEntry->IsTransient())) {
         mBrowsingContext->IncrementHistoryEntryCountForBrowsingContext();
       }
     }

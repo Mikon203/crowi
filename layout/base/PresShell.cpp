@@ -63,6 +63,7 @@
 #include "mozilla/SMILAnimationController.h"
 #include "mozilla/SVGFragmentIdentifier.h"
 #include "mozilla/SVGObserverUtils.h"
+#include "mozilla/SVGUtils.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/ScrollContainerFrame.h"
 #include "mozilla/ScrollTypes.h"
@@ -1705,8 +1706,6 @@ nsresult PresShell::Initialize() {
   // time we do this!
   MOZ_ASSERT(!mFrameConstructor->GetRootFrame(),
              "How did that happen, exactly?");
-  FrameArena::SortFreeLists();
-
   ViewportFrame* rootFrame;
   {
     nsAutoScriptBlocker scriptBlocker;
@@ -3061,7 +3060,7 @@ void PresShell::SlotAssignmentWillChange(Element& aElement,
                !Servo_Element_IsDisplayNone(aNewSlot)) {
       // Set the reframe bits...
       aNewSlot->NoteDescendantsNeedFramesForServo();
-      aElement.SetFlags(NODE_NEEDS_FRAME);
+      aElement.SetStyleFlags(NodeStyleFlags::NeedsFrame);
       // Now the style dirty bits. Note that we can't just do
       // aElement.NoteDirtyForServo(), because the new slot is not setup yet.
       aNewSlot->SetHasDirtyDescendantsForServo();
@@ -3496,12 +3495,20 @@ static void AccumulateFrameBounds(nsIFrame* aContainerFrame, nsIFrame* aFrame,
                                   nsIFrame*& aPrevBlock,
                                   nsILineIterator*& aLines, int32_t& aCurLine) {
   nsIFrame* frame = aFrame;
-  nsRect frameBounds = nsRect(nsPoint(0, 0), aFrame->GetSize());
+  nsRect frameBounds;
+  nsIFrame* outerSVGFrame =
+      SVGUtils::GetOuterSVGFrameAndCoveredRegion(aFrame, &frameBounds);
+  if (outerSVGFrame) {
+    frame = outerSVGFrame;
+  } else {
+    frameBounds = nsRect(nsPoint(0, 0), aFrame->GetSize());
+  }
 
   // If this is an inline frame and either the bounds height is 0 (quirks
   // layout model) or aUseWholeLineHeightForInlines is set, we need to
   // change the top of the bounds to include the whole line.
-  if (frameBounds.height == 0 || aUseWholeLineHeightForInlines) {
+  if (!outerSVGFrame &&
+      (frameBounds.height == 0 || aUseWholeLineHeightForInlines)) {
     nsIFrame* prevFrame = aFrame;
     nsIFrame* f = aFrame;
 
@@ -3535,6 +3542,14 @@ static void AccumulateFrameBounds(nsIFrame* aContainerFrame, nsIFrame* aFrame,
 
   nsRect transformedBounds = nsLayoutUtils::TransformFrameRectToAncestor(
       frame, frameBounds, aContainerFrame);
+
+  if (aFrame->IsInSVGTextSubtree()) {
+    // Transforming out of SVG text can lazily resolve bidi, which destroys the
+    // block's cached line iterator.
+    aPrevBlock = nullptr;
+    aLines = nullptr;
+    aCurLine = 0;
+  }
 
   if (aHaveRect) {
     // We can't use nsRect::UnionRect since it drops empty rects on
@@ -4555,9 +4570,7 @@ static inline void AssertFrameTreeIsSane(const PresShell& aPresShell) {
 }
 
 void PresShell::DoFlushPendingNotifications(mozilla::ChangesToFlush aFlush) {
-  // FIXME(emilio, bug 1530177): Turn into a release assert when bug 1530188 and
-  // bug 1530190 are fixed.
-  MOZ_DIAGNOSTIC_ASSERT(!mForbiddenToFlush, "This is bad!");
+  MOZ_RELEASE_ASSERT(!mForbiddenToFlush, "This is bad!");
 
   // Per our API contract, hold a strong ref to ourselves until we return.
   RefPtr<PresShell> kungFuDeathGrip = this;
@@ -4947,15 +4960,6 @@ MOZ_CAN_RUN_SCRIPT_BOUNDARY void PresShell::ContentWillBeRemoved(
     }
   }
 
-  if (aInfo.mNewParent && aChild->IsElement()) {
-    if (aInfo.mNewParent->IsElement() &&
-        aInfo.mNewParent->AsElement()->HasServoData() &&
-        !Servo_Element_IsDisplayNone(aInfo.mNewParent->AsElement())) {
-      DestroyFramesForAndRestyle(aChild->AsElement());
-      return;
-    }
-  }
-
   mFrameConstructor->ContentWillBeRemoved(
       aChild, nsCSSFrameConstructor::RemovalKind::Dom);
 
@@ -4963,7 +4967,7 @@ MOZ_CAN_RUN_SCRIPT_BOUNDARY void PresShell::ContentWillBeRemoved(
   // stuff, otherwise the frame constructor can't see elements which are
   // display: contents / display: none, because we'd have cleared all the style
   // data from there.
-  mPresContext->RestyleManager()->ContentWillBeRemoved(aChild);
+  mPresContext->RestyleManager()->ContentWillBeRemoved(aChild, aInfo);
 }
 
 void PresShell::NotifyCounterStylesAreDirty() {
@@ -5690,27 +5694,55 @@ void PresShell::AddCanvasBackgroundColorItem(nsDisplayListBuilder* aBuilder,
   }
 
   const SingleCanvasBackground& canvasBg = mCanvasBackground.mViewport;
-  const nscolor bgcolor = NS_ComposeColors(aBackstopColor, canvasBg.mColor);
-  if (NS_GET_A(bgcolor) == 0) {
+  // The root element's clip-path/mask applies to the CSS canvas background
+  // (https://drafts.fxtf.org/compositing/#pagebackdrop), which the root
+  // scroll frame handles; only the backstop may be painted unclipped here.
+  nsIFrame* rootElementFrame = FrameConstructor()->GetRootElementFrame();
+  const bool maskedOrClipped =
+      rootElementFrame && SVGUtils::DetermineMaskUsage(rootElementFrame, false)
+                              .UsingMaskOrClipPath();
+
+  bool isCheckerboard = false;
+  const nscolor colorToPaint = [&]() -> nscolor {
+    if (maskedOrClipped) {
+      // Every canvas background item is clipped by the root element, so only
+      // the page backdrop may be painted here: the opaque default for a
+      // top-level document even when the backstop is transparent (e.g. with a
+      // non-opaque widget), transparent for a transparent container so the
+      // parent shows through the clipped-out area.
+      if (IsTransparentContainerElement()) {
+        return aBackstopColor;
+      }
+      return NS_ComposeColors(aBackstopColor,
+                              GetDefaultBackgroundColorToDraw());
+    }
+    const nscolor canvasColor =
+        NS_ComposeColors(aBackstopColor, canvasBg.mColor);
+    if (NS_GET_A(canvasColor) == 0 || !canvasBg.mCSSSpecified) {
+      // The canvas is transparent, or the default backdrop, which is never
+      // semi-transparent and is not painted by nsCanvasFrame.
+      return canvasColor;
+    }
+    if (NS_GET_A(canvasColor) == 255 &&
+        nsLayoutUtils::UsesAsyncScrolling(aFrame)) {
+      // With async scrolling, we'd like to have two instances of the
+      // background color: one that scrolls with the content and one underneath
+      // which does not scroll with the content, but which can be shown during
+      // checkerboarding and overscroll and the dynamic toolbar movement. We
+      // can only do that if the color is opaque.
+      isCheckerboard = true;
+      return canvasColor;
+    }
+    // The canvas is semi-transparent and will be drawn by nsCanvasFrame, so we
+    // can't draw behind it.
+    return NS_TRANSPARENT;
+  }();
+
+  if (NS_GET_A(colorToPaint) == 0) {
     return;
   }
 
-  // With async scrolling, we'd like to have two instances of the background
-  // color: one that scrolls with the content and one underneath which does not
-  // scroll with the content, but which can be shown during checkerboarding and
-  // overscroll and the dynamic toolbar movement. We can only do that if the
-  // color is opaque.
-  //
-  // We also need to paint the background if CSS hasn't specified it (since
-  // otherwise nsCanvasFrame might not paint it). Note that non-CSS-specified
-  // backgrounds shouldn't ever be semi-transparent.
-  const bool forceUnscrolledItem =
-      nsLayoutUtils::UsesAsyncScrolling(aFrame) && NS_GET_A(bgcolor) == 255;
-  if (canvasBg.mCSSSpecified && !forceUnscrolledItem) {
-    return;
-  }
-
-  MOZ_ASSERT(NS_GET_A(bgcolor) == 255);
+  MOZ_ASSERT(NS_GET_A(colorToPaint) == 255);
   const bool isRootContentDocumentCrossProcess =
       mPresContext->IsRootContentDocumentCrossProcess();
   MOZ_ASSERT_IF(
@@ -5721,12 +5753,12 @@ void PresShell::AddCanvasBackgroundColorItem(nsDisplayListBuilder* aBuilder,
           nsLayoutUtils::ExpandHeightForDynamicToolbar(
               mPresContext, aFrame->InkOverflowRectRelativeToSelf().Size()));
 
-  nsDisplaySolidColor* item =
-      MakeDisplayItem<nsDisplaySolidColor>(aBuilder, aFrame, aBounds, bgcolor);
+  nsDisplaySolidColor* item = MakeDisplayItem<nsDisplaySolidColor>(
+      aBuilder, aFrame, aBounds, colorToPaint);
   if (!item) {
     return;
   }
-  if (canvasBg.mCSSSpecified && isRootContentDocumentCrossProcess) {
+  if (isCheckerboard && isRootContentDocumentCrossProcess) {
     item->SetIsCheckerboardBackground();
   }
   AddDisplayItemToBottom(aBuilder, aList, item);
@@ -6655,6 +6687,10 @@ void PresShell::RemoveFrameFromApproximatelyVisibleList(nsIFrame* aFrame) {
     MOZ_ASSERT(!presShell || presShell == this, "wrong shell");
   }
 #endif
+
+  if (mApproximatelyVisibleFrames.IsEmpty()) {
+    return;
+  }
 
   if (AssumeAllFramesVisible()) {
     MOZ_ASSERT(mApproximatelyVisibleFrames.Count() == 0,
@@ -9555,11 +9591,7 @@ void PresShell::EventHandler::FinalizeHandlingEvent(
           if (aEvent->mMessage == eKeyDown &&
               !aEvent->mFlags.mDefaultPrevented) {
             if (RefPtr<Document> doc = GetDocument()) {
-              if (StaticPrefs::dom_closewatcher_enabled()) {
-                doc->ProcessCloseRequest();
-              } else {
-                doc->HandleEscKey();
-              }
+              doc->ProcessCloseRequest();
             }
           }
         }

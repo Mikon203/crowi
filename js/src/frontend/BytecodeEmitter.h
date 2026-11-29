@@ -666,15 +666,19 @@ struct MOZ_STACK_CLASS BytecodeEmitter {
       ListNode* classMembers, FieldPlacement placement) const;
   [[nodiscard]] bool emitCreateFieldKeys(ListNode* obj,
                                          FieldPlacement placement);
-  [[nodiscard]] bool emitCreateMemberInitializers(ClassEmitter& ce,
-                                                  ListNode* obj,
-                                                  FieldPlacement placement
+  [[nodiscard]] bool emitCreateMemberInitializers(
+      ClassEmitter& ce, ListNode* obj, FieldPlacement placement,
+      mozilla::Span<const InlinedField> alreadyInlinedFields
 #ifdef ENABLE_DECORATORS
-                                                  ,
-                                                  bool hasHeritage
+      ,
+      bool hasHeritage
 #endif
   );
   const MemberInitializers& findMemberInitializersForCall() const;
+  [[nodiscard]] bool emitGetConstructorPrivateBrand(
+      const MemberInitializers& memberInitializers);
+  [[nodiscard]] bool emitGetPrivateBrandAtHops(uint32_t numHops);
+  [[nodiscard]] bool emitInlinedFieldValue(const InlinedField& field);
   [[nodiscard]] bool emitInitializeInstanceMembers(
       bool isDerivedClassConstructor);
   [[nodiscard]] bool emitInitializeStaticFields(ListNode* classMembers);
@@ -747,6 +751,10 @@ struct MOZ_STACK_CLASS BytecodeEmitter {
   }
   [[nodiscard]] bool emitAwaitInInnermostScope(UnaryNode* awaitNode);
   [[nodiscard]] bool emitAwaitInScope(EmitterScope& currentScope);
+
+  // Save and restore the frame's return value across an await.
+  [[nodiscard]] bool emitSaveRvalForAwait();
+  [[nodiscard]] bool emitRestoreRvalAfterAwait();
 
   [[nodiscard]] bool emitPushResumeKind(GeneratorResumeKind kind);
 

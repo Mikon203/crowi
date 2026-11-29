@@ -290,6 +290,20 @@ struct ReturnCallAdjustmentInfo {
         oldSlotsAndStackArgBytes(oldSlotsAndStackArgBytes) {}
 };
 
+// A cross-instance return call whose caller cannot restore its own instance
+// state is made as a regular call instead. Once that call returns, the instance
+// state is restored and control jumps to `epilogue`, with the stack freed to
+// `epilogueFramePushed`. The call has no stack map: nothing in the frame making
+// it is live during the call, stack arguments belong to the callee's frame, and
+// the results area belongs to the caller of the frame making it.
+struct ReturnCallFallback {
+  Label* epilogue;
+  uint32_t epilogueFramePushed;
+
+  ReturnCallFallback(Label* epilogue, uint32_t epilogueFramePushed)
+      : epilogue(epilogue), epilogueFramePushed(epilogueFramePushed) {}
+};
+
 struct BranchWasmRefIsSubtypeRegisters {
   bool needSuperSTV;
   bool needScratch1;
@@ -651,6 +665,23 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void reserveVMFunctionOutParamSpace(const VMFunctionData& f);
   void loadVMFunctionOutParam(const VMFunctionData& f, const Address& addr);
 
+  // ===============================================================
+  // Tail jumps.
+
+  // Jump to a call target, i.e. code that is otherwise entered by a call.
+  // Unlike a call, this leaves the existing return address in place (on the
+  // stack or in the link register), so the target returns to it, like a tail
+  // call.
+  //
+  // These must be used instead of jump() for such transfers to support
+  // forward-edge CFI since call landing pads may restrict how they can be
+  // reached. For example, on ARM64 with BTI, an indirect jump to a call
+  // landing pad must go through x16 or x17.
+  void tailJump(Register reg) PER_SHARED_ARCH;
+  void tailJump(const Address& addr) PER_SHARED_ARCH;
+  void tailJump(TrampolinePtr code) PER_SHARED_ARCH;
+  void tailJump(JitCode* code) PER_SHARED_ARCH;
+
  public:
   // ===============================================================
   // Patchable near/far jumps.
@@ -670,6 +701,11 @@ class MacroAssembler : public MacroAssemblerSpecific {
   static void patchNopToCall(uint8_t* callsite,
                              uint8_t* target) PER_SHARED_ARCH;
   static void patchCallToNop(uint8_t* callsite) PER_SHARED_ARCH;
+
+  // Emit nops until at least PatchWrite_NearCallSize() bytes follow |offset|,
+  // so that a near call patched in at |offset| doesn't overwrite the code
+  // emitted next.
+  void ensureNearCallPatchSpace(uint32_t offset);
 
   // These methods are like movWithPatch/PatchDataWithValueCheck but allow
   // using pc-relative addressing on certain platforms (RIP-relative LEA on x64,
@@ -1067,7 +1103,8 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // ===============================================================
   // Copy instructions
 
-  inline void copy64(const Address& src, const Address& dest, Register scratch);
+  template <typename T>
+  inline void copy64(const T& src, const T& dest, Register scratch);
 
  public:
   // ===============================================================
@@ -1119,6 +1156,11 @@ class MacroAssembler : public MacroAssemblerSpecific {
   inline void xor64(const Operand& src, Register64 dest) DEFINED_ON(x64);
 
   inline void nor32(Imm32 imm, Register src, Register dest) PER_SHARED_ARCH;
+
+  inline void andNot32(Register lhs, Register rhs,
+                       Register dest) PER_SHARED_ARCH;
+  inline void andNot64(Register64 lhs, Register64 rhs,
+                       Register64 dest) PER_ARCH;
 
   // ===============================================================
   // Swap instructions
@@ -2354,9 +2396,12 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   // ========================================================================
   // Canonicalization primitives.
+#ifndef JS_CODEGEN_RISCV64
+  // On riscv64, these are defined in MacroAssemblerRiscv64Compat.
   inline void canonicalizeDoubleNaN(FloatRegister reg);
 
   inline void canonicalizeFloatNaN(FloatRegister reg);
+#endif
 
   // If denormal support is disabled, there are 2^53 ways to represent zero.
   // This function canonicalizes the representation to either -0.0 or +0.0,
@@ -4157,16 +4202,23 @@ class MacroAssembler : public MacroAssemblerSpecific {
   CodeOffset wasmCallImport(const wasm::CallSiteDesc& desc,
                             const wasm::CalleeDesc& callee);
 
-  CodeOffset wasmReturnCallImport(const wasm::CallSiteDesc& desc,
-                                  const wasm::CalleeDesc& callee,
-                                  const ReturnCallAdjustmentInfo& retCallInfo);
+  // Cross-instance return calls take a `retCallFallback` for when the caller
+  // cannot restore its own instance state; see ReturnCallFallback.
+  void wasmReturnCallImport(const wasm::CallSiteDesc& desc,
+                            const wasm::CalleeDesc& callee,
+                            const ReturnCallAdjustmentInfo& retCallInfo,
+                            const ReturnCallFallback& retCallFallback);
 
   CodeOffset wasmReturnCall(const wasm::CallSiteDesc& desc,
                             uint32_t funcDefIndex,
                             const ReturnCallAdjustmentInfo& retCallInfo);
 
-  void wasmCollapseFrameSlow(const ReturnCallAdjustmentInfo& retCallInfo,
-                             wasm::CallSiteDesc desc);
+  // Makes a return call to `callee`, whose instance state has already been
+  // switched to.
+  void wasmCrossInstanceReturnCall(const wasm::CallSiteDesc& desc,
+                                   Register callee,
+                                   const ReturnCallAdjustmentInfo& retCallInfo,
+                                   const ReturnCallFallback& retCallFallback);
 
   void wasmCollapseFrameFast(const ReturnCallAdjustmentInfo& retCallInfo);
 
@@ -4214,7 +4266,8 @@ class MacroAssembler : public MacroAssemblerSpecific {
   [[nodiscard]]
   FaultingCodeRange wasmReturnCallIndirect(
       const wasm::CallSiteDesc& desc, const wasm::CalleeDesc& callee,
-      Label* nullCheckFailedLabel, const ReturnCallAdjustmentInfo& retCallInfo);
+      Label* nullCheckFailedLabel, const ReturnCallAdjustmentInfo& retCallInfo,
+      const ReturnCallFallback& retCallFallback);
 
   // This function takes care of loading the callee's instance and address from
   // pinned reg.
@@ -4226,6 +4279,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void wasmReturnCallRef(const wasm::CallSiteDesc& desc,
                          const wasm::CalleeDesc& callee,
                          const ReturnCallAdjustmentInfo& retCallInfo,
+                         const ReturnCallFallback& retCallFallback,
                          wasm::StackMap* stackMapForTraps,
                          wasm::StackMapRegistry* stackMapRegistry);
 
@@ -5457,7 +5511,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // needs a barrier. Callers must have done that check themselves.
   template <typename T>
   void unguardedCallPreBarrier(const T& address, MIRType type) {
-    Label done;
+    NearLabel done;
     if (type == MIRType::Value) {
       branchTestGCThing(Assembler::NotEqual, address, &done);
     } else if (type == MIRType::Object || type == MIRType::String) {
@@ -5478,7 +5532,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   template <typename T>
   void guardedCallPreBarrier(const T& address, MIRType type) {
-    Label done;
+    NearLabel done;
     branchTestNeedsMarkingBarrier(Assembler::Zero, &done);
     unguardedCallPreBarrier(address, type);
     bind(&done);
@@ -5490,7 +5544,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   template <typename T>
   void guardedCallPreBarrierAnyZone(const T& address, MIRType type,
                                     Register scratch) {
-    Label done;
+    NearLabel done;
     branchTestNeedsMarkingBarrierAnyZone(Assembler::Zero, &done, scratch);
     unguardedCallPreBarrier(address, type);
     bind(&done);
@@ -5718,9 +5772,9 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void computeHash1MFBT(Register hashTable, Register hashCode, Register hash1,
                         Register scratch);
   template <typename Table>
-  void computeHash2MFBT(Register hashTable, Register hashCode, Register hash2,
-                        Register sizeMask, Register scratch);
-  void applyDoubleHashMFBT(Register hash1, Register hash2, Register sizeMask);
+  void initProbeSequenceMFBT(Register hashTable, Register stride,
+                             Register sizeMask);
+  void nextProbeMFBT(Register hashIndex, Register stride, Register sizeMask);
   template <typename Table>
   void checkForMatchMFBT(Register hashTable, Register hashIndex,
                          Register hashCode, Register scratch, Register scratch2,
@@ -6218,7 +6272,12 @@ class MacroAssembler : public MacroAssemblerSpecific {
     emitProfilingInstrumentation_ = true;
   }
 
-  void instrumentProfilerCallSite();
+  // Update cx->profilingActivation()->lastProfilingCallSite.
+  // The `IfEnabled` versions skip the update if the profiler isn't enabled.
+  void storeProfilerCallSiteIfEnabled(Register callSite);
+  void storeProfilerCallSiteIfEnabled(const Address& callSiteAddr,
+                                      Register scratch);
+  void storeProfilerCallSite(const Address& callSiteAddr, Register scratch);
 
  private:
   // This class is used to surround call sites throughout the assembler. This

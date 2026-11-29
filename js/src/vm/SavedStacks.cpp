@@ -313,8 +313,8 @@ HashNumber SavedFrame::HashPolicy::calculateHash(const Lookup& lookup,
   // interest.  If that assumption changes, we'll just need to start with 0
   // and add another overload of AddToHash with more arguments.
   return AddToHash(lookup.line, lookup.column.rawValue(), lookup.source,
-                   lookup.functionDisplayName, lookup.asyncCause,
-                   lookup.mutedErrors, parentHash,
+                   lookup.sourceId, lookup.functionDisplayName,
+                   lookup.asyncCause, lookup.mutedErrors, parentHash,
                    JSPrincipalsPtrHasher::hash(lookup.principals));
 }
 
@@ -340,6 +340,10 @@ bool SavedFrame::HashPolicy::match(SavedFrame* existing, const Lookup& lookup) {
 
   JSAtom* source = existing->getSource();
   if (source != lookup.source) {
+    return false;
+  }
+
+  if (existing->getSourceId() != lookup.sourceId) {
     return false;
   }
 
@@ -1366,8 +1370,6 @@ void SavedStacks::traceWeak(JSTracer* trc) {
   pcLocationMap.traceWeak(trc);
 }
 
-void SavedStacks::trace(JSTracer* trc) { pcLocationMap.trace(trc); }
-
 uint32_t SavedStacks::count() { return frames.count(); }
 
 void SavedStacks::clear() { frames.clear(); }
@@ -1805,7 +1807,7 @@ bool SavedStacks::checkForEvalInFramePrev(
       LiveSavedFrameCache::FramePtr::create(cx, iter);
   MOZ_ASSERT(maybeTarget);
 
-  LiveSavedFrameCache::FramePtr target = *maybeTarget;
+  const LiveSavedFrameCache::FramePtr& target = *maybeTarget;
 
   // If we're caching the frame to which |lookup| refers, then we should
   // definitely have the target frame in the cache as well.

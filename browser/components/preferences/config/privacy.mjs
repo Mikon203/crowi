@@ -4,6 +4,8 @@
 
 /* global gSubDialog, gotoPref, confirmRestartPrompt, CONFIRM_RESTART_PROMPT_RESTART_NOW */
 
+import { ADDITIONAL_LOCATIONS_AVAILABLE } from "chrome://browser/content/ipprotection/ipprotection-constants.mjs";
+import { DefaultBrowserHelper } from "chrome://browser/content/preferences/DefaultBrowserHelper.mjs";
 import { SettingGroupManager } from "chrome://browser/content/preferences/config/SettingGroupManager.mjs";
 import { Preferences } from "chrome://global/content/preferences/Preferences.mjs";
 
@@ -266,7 +268,7 @@ export class PrivacySettingHelpers {
 
   static shouldDisableETPCategoryControls() {
     let policy = Services.policies.getActivePolicies();
-    return (
+    return !!(
       policy?.EnableTrackingProtection?.Locked ||
       policy?.EnableTrackingProtection?.Category ||
       policy?.Cookies?.Locked
@@ -361,6 +363,10 @@ Preferences.addAll([
   { id: "privacy.clearOnShutdown.formdata", type: "bool" },
   { id: "privacy.clearOnShutdown.siteSettings", type: "bool" },
   { id: "privacy.clearOnShutdown_v2.siteSettings", type: "bool" },
+
+  // Lock windows when the OS session gets locked
+  { id: "browser.privatebrowsing.lockOnScreenLock.enabled", type: "bool" },
+  { id: "browser.privatebrowsing.lockOnScreenLock.featureGate", type: "bool" },
 
   // Do not track and Global Privacy Control
   { id: "privacy.donottrackheader.enabled", type: "bool" },
@@ -628,6 +634,13 @@ SettingGroupManager.registerGroups({
         id: "relayIntegration",
         l10nId: "preferences-privacy-relay-available",
         supportPage: "firefox-relay-integration",
+      },
+      {
+        id: "windowLockEnabled",
+        l10nId:
+          lazy.AppConstants.platform == "win"
+            ? "preferences-window-lock-windows"
+            : "preferences-window-lock-macos",
       },
       {
         id: "dntRemoval",
@@ -1366,12 +1379,49 @@ SettingGroupManager.registerGroups({
         items: [{ id: "ipProtectionBandwidth", control: "bandwidth-usage" }],
       },
       {
-        id: "ipProtectionLinks",
-        control: "moz-box-link",
-        l10nId: "ip-protection-vpn-upgrade-link",
+        id: "ipProtectionMozVPNPromo",
+        control: "moz-promo",
+        l10nId: "ipprotection-locations-subview-promo",
         controlAttrs: {
-          href: "https://www.mozilla.org/products/vpn/?utm_medium=fx-desktop&utm_campaign=fx-vpn&utm_source=settings",
+          imagealignment: "end",
+          imagesrc:
+            "chrome://browser/content/ipprotection/assets/mozilla-vpn-promo.svg",
+          type: "vibrant",
         },
+        items: [
+          {
+            id: "mozVPNPromoButton",
+            l10nId: "ipprotection-locations-subview-promo-button",
+            control: "moz-button",
+            slot: "actions",
+            controlAttrs: {
+              type: "primary",
+            },
+          },
+        ],
+      },
+      {
+        id: "ipProtectionSetToDefaultPromo",
+        control: "moz-promo",
+        l10nId: "ipprotection-locations-subview-set-default-promo",
+        l10nArgs: { count: ADDITIONAL_LOCATIONS_AVAILABLE },
+        controlAttrs: {
+          imagealignment: "end",
+          imagesrc:
+            "chrome://browser/content/ipprotection/assets/location-pin.svg",
+          type: "vibrant",
+        },
+        items: [
+          {
+            id: "setToDefaultPromoButton",
+            l10nId: "ipprotection-locations-subview-set-default-promo-button",
+            control: "moz-button",
+            slot: "actions",
+            controlAttrs: {
+              type: "primary",
+            },
+          },
+        ],
       },
     ],
   },
@@ -1933,6 +1983,129 @@ Preferences.addSetting({
   visible: ipProtectionNotOptedInVisible(true),
   onUserClick: enrollFromIPProtectionSettings,
 });
+Preferences.addSetting({
+  id: "ipProtectionIsDefaultBrowser",
+  setup: emitChange => {
+    if (!DefaultBrowserHelper.canCheck) {
+      return undefined;
+    }
+    return DefaultBrowserHelper.pollForDefaultChanges(emitChange);
+  },
+  get: () =>
+    DefaultBrowserHelper.canCheck && DefaultBrowserHelper.isBrowserDefault,
+});
+/**
+ * Returns setting config members that record promo_seen the first time the
+ * promo is at least half on screen. An IntersectionObserver is used because the
+ * setting's visible() runs as soon as about:preferences loads, even when the
+ * privacy pane isn't shown or the promo is scrolled out of view.
+ *
+ * @param {"mozillavpn" | "defaultbrowser"} promo
+ */
+function recordPromoSeenWhenOnScreen(promo) {
+  let observer = null;
+  return {
+    getControlConfig(config) {
+      if (!observer) {
+        observer = new IntersectionObserver(
+          entries => {
+            if (entries.some(entry => entry.intersectionRatio >= 0.5)) {
+              observer.disconnect();
+              Glean.ipprotection.promoSeen.record({
+                promo,
+                entrypoint: "settings",
+              });
+            }
+          },
+          { threshold: 0.5 }
+        );
+        // getControlConfig runs from the setting-control's render, so the
+        // promo element exists once the current update has finished.
+        queueMicrotask(() => {
+          let promoEl = document.getElementById(config.id);
+          if (promoEl) {
+            observer.observe(promoEl);
+          }
+        });
+      }
+      return config;
+    },
+    setup: () => () => observer?.disconnect(),
+  };
+}
+
+Preferences.addSetting({
+  id: "ipProtectionMozVPNPromo",
+  deps: [
+    "ipProtectionVisible",
+    "ipProtectionNotOptedIn",
+    "ipProtectionSubscribedToVpn",
+    "ipProtectionUpgradeNotAvailable",
+    "ipProtectionIsDefaultBrowser",
+  ],
+  ...recordPromoSeenWhenOnScreen("mozillavpn"),
+  visible: ({
+    ipProtectionVisible,
+    ipProtectionNotOptedIn,
+    ipProtectionSubscribedToVpn,
+    ipProtectionUpgradeNotAvailable,
+    ipProtectionIsDefaultBrowser,
+  }) =>
+    ipProtectionVisible.value &&
+    !ipProtectionNotOptedIn.value &&
+    !ipProtectionSubscribedToVpn.value &&
+    !ipProtectionUpgradeNotAvailable.value &&
+    (!DefaultBrowserHelper.canCheck || ipProtectionIsDefaultBrowser.value),
+});
+Preferences.addSetting({
+  id: "ipProtectionSetToDefaultPromo",
+  deps: [
+    "ipProtectionVisible",
+    "ipProtectionNotOptedIn",
+    "ipProtectionSubscribedToVpn",
+    "ipProtectionIsDefaultBrowser",
+  ],
+  ...recordPromoSeenWhenOnScreen("defaultbrowser"),
+  visible: ({
+    ipProtectionVisible,
+    ipProtectionNotOptedIn,
+    ipProtectionSubscribedToVpn,
+    ipProtectionIsDefaultBrowser,
+  }) =>
+    ipProtectionVisible.value &&
+    !ipProtectionNotOptedIn.value &&
+    !ipProtectionSubscribedToVpn.value &&
+    DefaultBrowserHelper.canCheck &&
+    !ipProtectionIsDefaultBrowser.value &&
+    Services.policies.isAllowed("setDefaultBrowser") &&
+    !Services.prefs.prefIsLocked("pref.general.disable_button.default_browser"),
+});
+Preferences.addSetting({
+  id: "mozVPNPromoButton",
+  onUserClick() {
+    Glean.ipprotection.promoClicked.record({
+      promo: "mozillavpn",
+      entrypoint: "settings",
+    });
+    window.browsingContext.topChromeWindow.openTrustedLinkIn(
+      "https://www.mozilla.org/products/vpn/?utm_medium=fx-desktop&utm_campaign=fx-vpn&utm_source=settings",
+      "tab"
+    );
+  },
+});
+Preferences.addSetting({
+  id: "setToDefaultPromoButton",
+  deps: ["ipProtectionIsDefaultBrowser"],
+  onUserClick(_, { ipProtectionIsDefaultBrowser }) {
+    Glean.ipprotection.promoClicked.record({
+      promo: "defaultbrowser",
+      entrypoint: "settings",
+    });
+    DefaultBrowserHelper.setDefaultBrowser().then(
+      ipProtectionIsDefaultBrowser.onChange
+    );
+  },
+});
 
 Preferences.addSetting({
   id: "ipProtectionSiteExceptionsFeatureEnabled",
@@ -2333,6 +2506,21 @@ Preferences.addSetting({
     } else {
       Glean.relayIntegration.disabledPrefChange.record();
     }
+  },
+});
+Preferences.addSetting({
+  id: "windowLockFeatureEnabled",
+  pref: "browser.privatebrowsing.lockOnScreenLock.featureGate",
+});
+Preferences.addSetting({
+  id: "windowLockEnabled",
+  pref: "browser.privatebrowsing.lockOnScreenLock.enabled",
+  deps: ["windowLockFeatureEnabled"],
+  visible: ({ windowLockFeatureEnabled }) =>
+    ["macosx", "win"].includes(lazy.AppConstants.platform) &&
+    windowLockFeatureEnabled.value,
+  onUserChange(checked) {
+    Glean.windowLock.toggled.record({ checked });
   },
 });
 Preferences.addSetting({
@@ -3174,8 +3362,9 @@ Preferences.addSetting({
 
 Preferences.addSetting({
   id: "dohExceptionsButton",
-  deps: ["dohMode"],
-  disabled: ({ dohMode }) => dohMode.locked,
+  deps: ["dohMode", "dohRadioGroup"],
+  disabled: ({ dohMode, dohRadioGroup }) =>
+    dohMode.locked || !!dohRadioGroup.controllingExtensionInfo.id,
   onUserClick: () => PrivacySettingHelpers.showDoHExceptions(),
 });
 
@@ -3354,6 +3543,10 @@ Preferences.addSetting({
   // for the mismatch of control-to-pref.
   deps: ["dohFallbackIfCustom", "dohMode", "dohURL"],
   disabled: ({ dohMode }) => dohMode.locked,
+  controllingExtensionInfo: {
+    storeId: "dns.dohSettings",
+    l10nId: "extension-controlling-doh",
+  },
   onUserChange: (val, deps) => {
     let value = null;
     if (val == "default") {
@@ -3611,17 +3804,25 @@ Preferences.addSetting({
   set(value, { contentBlockingCategory }) {
     contentBlockingCategory.value = value;
   },
+  // allowControl keeps the radio group enabled so getControlConfig can decide
+  // which levels to disable.
+  controllingExtensionInfo: {
+    storeId: "websites.trackingProtectionMode",
+    l10nId: "extension-controlling-websites-content-blocking-all-trackers",
+    allowControl: true,
+  },
   getControlConfig(config, _, setting) {
-    if (!PrivacySettingHelpers.shouldDisableETPCategoryControls()) {
-      return config;
-    }
+    let lockedByPolicy =
+      PrivacySettingHelpers.shouldDisableETPCategoryControls();
+    let controlledByExtension = !!setting.controllingExtensionInfo.id;
 
-    let { options } = config;
-
-    // If ETP level is set to custom keep the radio button enabled so the "customize" button works even when the category selection itself is locked.
-    for (let option of options) {
+    // Keep the selected level enabled so its nested controls remain usable.
+    // Extensions only control tracking protection, so they leave the custom
+    // level and its customize pane available.
+    for (let option of config.options) {
       option.disabled =
-        option.id != "etpLevelCustom" || setting.value != "custom";
+        option.value != setting.value &&
+        (lockedByPolicy || (controlledByExtension && option.value != "custom"));
     }
 
     return config;
@@ -3677,6 +3878,9 @@ Preferences.addSetting({
   deps: ["urlbarNimbusListener"],
   visible: () =>
     window.NimbusFeatures.urlbar.getVariable("trackerCountFeatureGate"),
+  onUserChange(enabled) {
+    Glean.privacyUiEtp.trackerCountToggled.record({ enabled });
+  },
 });
 
 Preferences.addSetting({
@@ -3949,6 +4153,10 @@ Preferences.addSetting({
     "trackingProtectionSocialEnabled",
     "socialBlockCookies",
   ],
+  controllingExtensionInfo: {
+    storeId: "websites.trackingProtectionMode",
+    l10nId: "extension-controlling-websites-content-blocking-all-trackers",
+  },
   disabled: ({ trackingProtectionEnabled, trackingProtectionEnabledPBM }) => {
     return (
       trackingProtectionEnabled.locked || trackingProtectionEnabledPBM.locked

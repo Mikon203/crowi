@@ -37,6 +37,7 @@
 #include "nsGkAtoms.h"
 #include "nsHTMLParts.h"
 #include "nsHtml5SVGLoadDispatcher.h"
+#include "nsHtml5TreeOperation.h"
 #include "nsIChannel.h"
 #include "nsIContent.h"
 #include "nsIContentPolicy.h"
@@ -273,7 +274,7 @@ nsXMLContentSink::DidBuildModel(bool aTerminated) {
       // We're pretty-printing now.  See whether we should wait up on
       // stylesheet loads
       css::Loader* cssLoader = mDocument->GetExistingCSSLoader();
-      if (cssLoader && cssLoader->HasPendingLoads()) {
+      if (cssLoader && cssLoader->HasPendingNonDeferredLoads()) {
         cssLoader->AddObserver(this);
         // wait for those sheets to load
         startLayout = false;
@@ -367,6 +368,8 @@ nsresult nsXMLContentSink::OnTransformDone(Document* aSourceDocument,
     // Transform succeeded, or it failed and we have an error document to
     // display.
     mDocument = aResultDocument;
+    // Layout state from the source document doesn't apply to the result.
+    mLayoutStarted = false;
     aResultDocument->SetDocWriteDisabled(false);
 
     // Notify document observers that all the content has been stuck
@@ -416,12 +419,12 @@ nsresult nsXMLContentSink::OnTransformDone(Document* aSourceDocument,
 NS_IMETHODIMP
 nsXMLContentSink::StyleSheetLoaded(StyleSheet* aSheet, bool aWasDeferred,
                                    nsresult aStatus) {
-  if (!mPrettyPrinting) {
+  if (!mPrettyPrinting || aWasDeferred) {
     return nsContentSink::StyleSheetLoaded(aSheet, aWasDeferred, aStatus);
   }
 
   if (mDocument->GetExistingCSSLoader() &&
-      !mDocument->GetExistingCSSLoader()->HasPendingLoads()) {
+      !mDocument->GetExistingCSSLoader()->HasPendingNonDeferredLoads()) {
     mDocument->GetExistingCSSLoader()->RemoveObserver(this);
     StartLayout(false);
     ScrollToRef();
@@ -717,8 +720,8 @@ nsresult nsXMLContentSink::LoadXSLStyleSheet(nsIURI* aUrl) {
 nsresult nsXMLContentSink::ProcessStyleLinkFromHeader(
     const nsAString& aHref, bool aAlternate, const nsAString& aTitle,
     const nsAString& aIntegrity, const nsAString& aType,
-    const nsAString& aMedia, const nsAString& aReferrerPolicy,
-    const nsAString& aFetchPriority) {
+    const nsAString& aMedia, const nsAString& aCrossOrigin,
+    const nsAString& aReferrerPolicy, const nsAString& aFetchPriority) {
   mPrettyPrintXML = false;
 
   nsAutoCString cmd;
@@ -727,8 +730,8 @@ nsresult nsXMLContentSink::ProcessStyleLinkFromHeader(
     return NS_OK;  // Do not load stylesheets when loading as data
 
   return nsContentSink::ProcessStyleLinkFromHeader(
-      aHref, aAlternate, aTitle, aIntegrity, aType, aMedia, aReferrerPolicy,
-      aFetchPriority);
+      aHref, aAlternate, aTitle, aIntegrity, aType, aMedia, aCrossOrigin,
+      aReferrerPolicy, aFetchPriority);
 }
 
 nsresult nsXMLContentSink::MaybeProcessXSLTLink(
@@ -875,6 +878,28 @@ void nsXMLContentSink::MaybeStartLayout(bool aIgnorePendingSheets) {
 
 ////////////////////////////////////////////////////////////////////////
 
+// Detaches aNode from its old parent, if any, and reports whether it can be
+// inserted into aParent at all. On failure, callers skip the insertion for
+// consistency with the HTML parser. It has not been decided whether the XML
+// parse should error out instead.
+static bool PrepareForInsertion(nsIContent* aNode, nsINode* aParent) {
+  if (MOZ_UNLIKELY(aNode->GetParentNode())) {
+    aNode->Remove();
+    if (MOZ_UNLIKELY(aNode->GetParentNode())) {
+      nsHtml5TreeOperation::AbortNodeInsertion(aNode);
+      return false;
+    }
+  }
+
+  if (MOZ_UNLIKELY(aParent->IsContent() && !nsHtml5TreeOperation::CanInsert(
+                                               aNode, aParent->AsContent()))) {
+    nsHtml5TreeOperation::AbortNodeInsertion(aNode);
+    return false;
+  }
+
+  return true;
+}
+
 bool nsXMLContentSink::SetDocElement(int32_t aNameSpaceID, nsAtom* aTagName,
                                      nsIContent* aContent) {
   if (mDocElement) return false;
@@ -893,13 +918,9 @@ bool nsXMLContentSink::SetDocElement(int32_t aNameSpaceID, nsAtom* aTagName,
     if (linkStyle) {
       linkStyle->DisableUpdates();
     }
-    if (MOZ_UNLIKELY(child->GetParentNode())) {
-      child->Remove();
-      if (MOZ_UNLIKELY(child->GetParentNode())) {
-        return false;
-      }
+    if (PrepareForInsertion(child, mDocument)) {
+      mDocument->AppendChildTo(child, true, IgnoreErrors());
     }
-    mDocument->AppendChildTo(child, true, IgnoreErrors());
     if (linkStyle) {
       auto updateOrError = linkStyle->EnableUpdatesAndUpdateStyleSheet(
           mRunsToCompletion ? nullptr : this);
@@ -1010,14 +1031,10 @@ nsresult nsXMLContentSink::HandleStartElement(
     if (!SetDocElement(nameSpaceID, localName, content) && appendContent) {
       NS_ENSURE_TRUE(parent, NS_ERROR_UNEXPECTED);
 
-      if (MOZ_UNLIKELY(content->GetParentNode())) {
-        content->Remove();
-        if (MOZ_UNLIKELY(content->GetParentNode())) {
-          return NS_ERROR_UNEXPECTED;
-        }
+      if (PrepareForInsertion(content, parent)) {
+        parent->AppendChildTo(content, true, IgnoreErrors(),
+                              MutationEffectOnScript::KeepTrustWorthiness);
       }
-      parent->AppendChildTo(content, true, IgnoreErrors(),
-                            MutationEffectOnScript::KeepTrustWorthiness);
     }
   }
 
@@ -1378,7 +1395,7 @@ nsresult nsXMLContentSink::AddAttributes(const char16_t** aAtts,
 
     // Add attribute to content
     aContent->SetAttr(nameSpaceID, localName, prefix,
-                      nsDependentString(aAtts[1]), false,
+                      nsDependentString(aAtts[1]), mightHaveAttrs,
                       IsKnownNewAttr(!mightHaveAttrs));
     aAtts += 2;
   }

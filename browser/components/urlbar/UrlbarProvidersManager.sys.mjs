@@ -931,12 +931,15 @@ export class Query {
     // In search mode, don't allow heuristic results in the following cases
     // since they don't make sense:
     //   * When the search string is empty, or
-    //   * In local search mode, except for autofill results
+    //   * In a local search mode where navigation isn't enabled, except for
+    //     autofill results
     if (
       result.heuristic &&
       this.context.searchMode &&
       (!this.context.trimmedSearchString ||
-        (!this.context.searchMode.engineName && !result.autofill))
+        (!this.context.searchMode.engineName &&
+          !this.context.navigationInSearchModeEnabled &&
+          !result.autofill))
     ) {
       return;
     }
@@ -1089,19 +1092,11 @@ function updateSourcesIfEmpty(context) {
             lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_TAG,
             lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_OPENPAGE,
             lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_SEARCH,
-            lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_TITLE,
-            lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_URL,
             lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_ACTION,
           ]).includes(t.type)
         );
 
-  // RESTRICT_TITLE and RESTRICT_URL do not affect query sources.
-  let restrictTokenType =
-    restrictToken &&
-    restrictToken.type != lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_TITLE &&
-    restrictToken.type != lazy.UrlbarShared.TOKEN_TYPE.RESTRICT_URL
-      ? restrictToken.type
-      : undefined;
+  let restrictTokenType = restrictToken ? restrictToken.type : undefined;
 
   for (let source of Object.values(lazy.UrlbarShared.RESULT_SOURCE)) {
     // Check prefs and restriction tokens.

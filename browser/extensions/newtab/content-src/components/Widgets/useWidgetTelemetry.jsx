@@ -25,7 +25,9 @@ const IMPRESSION_THRESHOLD = 0.3;
  *   } = useWidgetTelemetry({ dispatch, widget, widgetSize });
  *
  *   <article ref={impressionRef}>...</article>
- *   recordUserAction("learn_more", { source: "context_menu" });
+ *   recordUserAction(WIDGET_USER_ACTIONS.LEARN_MORE, {
+ *     source: WIDGET_SOURCES.CONTEXT_MENU,
+ *   });
  *
  * Optional `widgetVariant` is sent as `widget_variant` on all five events, and
  * left off while it's undefined.
@@ -66,10 +68,10 @@ export const useWidgetTelemetry = ({
     sizeRef.current = widgetSize;
   }, [widgetSize]);
 
+  // Set during render, so an impression observed in the same commit that
+  // supplies the variant already reports it.
   const variantRef = useRef(widgetVariant);
-  useEffect(() => {
-    variantRef.current = widgetVariant;
-  }, [widgetVariant]);
+  variantRef.current = widgetVariant;
 
   // Legacy bridge types are fixed per call site, so capture once at mount;
   // refs keep them out of the recorder callbacks' dependency arrays.

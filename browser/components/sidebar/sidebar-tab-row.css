@@ -93,7 +93,7 @@
 }
 
 .fxview-tab-row-main.muted .fxview-tab-row-favicon::after {
-  background-image: url("chrome://global/skin/media/audio-muted.svg");
+  background-image: url("resource://content-accessible/media/audio-muted.svg");
 }
 
 .fxview-tab-row-main.soundplaying .fxview-tab-row-favicon::after {
@@ -110,35 +110,27 @@
   background-image: var(--identity-icon);
   background-size: cover;
   -moz-context-properties: fill;
-  fill: var(--identity-icon-color);
+  fill: var(--identity-color);
   margin-inline-end: 8px;
-
-  @media -moz-pref("browser.nova.enabled") {
-    fill: var(--identity-color);
-  }
 }
 
 :host([current]) {
-  @media -moz-pref("browser.nova.enabled") {
-    outline: 1px solid var(--tab-border-color-selected);
-    outline-offset: -1px;
+  outline: 1px solid var(--tab-border-color-selected);
+  outline-offset: -1px;
 
-    @media (not (prefers-contrast)) {
-      border: 1px solid transparent;
-      background:
-        var(--tab-border-color-accent) border-box border-area,
-        var(--tab-background-color-selected) padding-box;
-      color: var(--tab-text-color-selected);
-    }
+  @media (not (prefers-contrast)) {
+    border: 1px solid transparent;
+    background:
+      var(--tab-border-color-accent) border-box border-area,
+      var(--tab-background-color-selected) padding-box;
+    color: var(--tab-text-color-selected);
   }
 }
 
 :host([current][inactive-window]) {
-  @media -moz-pref("browser.nova.enabled") {
-    outline-color: color-mix(in srgb, var(--tab-border-color-selected) 60%, transparent);
-    --tab-border-color-selected-leading: color-mix(in srgb, var(--color-violet-30) 60%, transparent);
-    --tab-border-color-selected-trailing: color-mix(in srgb, light-dark(var(--color-orange-30), var(--color-violet-50)) 60%, transparent);
-  }
+  outline-color: color-mix(in srgb, var(--tab-border-color-selected) 60%, transparent);
+  --tab-border-color-selected-leading: color-mix(in srgb, var(--color-violet-30) 60%, transparent);
+  --tab-border-color-selected-trailing: color-mix(in srgb, light-dark(var(--color-orange-30), var(--color-violet-50)) 60%, transparent);
 }
 
 :host([medium-view]) {
@@ -182,12 +174,12 @@
   :host([medium-view]) .fxview-tab-row-time {
     display: block;
   }
-}
 
-:host([medium-view]) #fxview-tab-row-secondary-button {
-  visibility: hidden;
-}
+  :host([medium-view]) #fxview-tab-row-secondary-button {
+    visibility: hidden;
+  }
 
-:host([medium-view]:hover) #fxview-tab-row-secondary-button {
-  visibility: visible;
+  :host([medium-view]:hover) #fxview-tab-row-secondary-button {
+    visibility: visible;
+  }
 }

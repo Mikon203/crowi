@@ -260,7 +260,6 @@ pref("media.videocontrols.keyboard-tab-to-all-controls", true);
     pref("media.peerconnection.sdp.strict_success", false);
   #endif
 
-  pref("media.peerconnection.sctp.use_dcsctp", true);
   pref("media.peerconnection.sdp.disable_stereo_fmtp", false);
   pref("media.webrtc.debug.log_file", "");
 
@@ -3113,6 +3112,13 @@ pref("extensions.webextensions.keepUuidOnUninstall", false);
 pref("extensions.webextensions.identity.redirectDomain", "extensions.allizom.org");
 pref("extensions.webextensions.restrictedDomains", "accounts-static.cdn.mozilla.net,accounts.firefox.com,addons.cdn.mozilla.net,addons.mozilla.org,api.accounts.firefox.com,content.cdn.mozilla.net,discovery.addons.mozilla.org,oauth.accounts.firefox.com,profile.accounts.firefox.com,support.mozilla.org,sync.services.mozilla.com");
 
+// Whether the add-on manager loads generated widgets.
+#ifdef NIGHTLY_BUILD
+pref("extensions.widgets.generated.enabled", false);
+#else
+pref("extensions.widgets.generated.enabled", false, locked);
+#endif
+
 // Extensions are prevented from accessing Quarantined Domains by default.
 pref("extensions.quarantinedDomains.enabled", true);
 pref("extensions.quarantinedDomains.list", "");
@@ -3270,6 +3276,10 @@ pref("captivedetect.canonicalContent", "");
 pref("captivedetect.maxWaitingTime", 5000);
 pref("captivedetect.pollingTime", 3000);
 pref("captivedetect.maxRetryCount", 5);
+// When the canonical URL looks intercepted, confirm with a request to this
+// HTTPS endpoint. If it succeeds, the network is treated as an unlocked portal.
+pref("captivedetect.httpsCheck.enabled", true);
+pref("captivedetect.httpsCheck.url", "https://firefox-portal-detection.com/generate_204");
 
 // The tables used for Safebrowsing phishing and malware checks
 pref("urlclassifier.malwareTable", "goog-malware-proto,goog-unwanted-proto,moztest-harmful-simple,moztest-malware-simple,moztest-unwanted-simple");
@@ -3448,7 +3458,7 @@ pref("browser.search.removeEngineInfobar.enabled", true);
 // user. This is solely intended as a rollout button - it will go away once the
 // new configuration has been rolled out.
 // Whether search-config-v3 is enabled.
-pref("browser.search.configV3.featureGate", false);
+pref("browser.search.configV3.featureGate", true);
 
 // GMPInstallManager prefs
 
@@ -3631,6 +3641,7 @@ pref("browser.ai.control.linkPreviewKeyPoints", "default");
 pref("browser.ai.control.sidebarChatbot", "default");
 pref("browser.ai.control.smartWindow", "default");
 pref("browser.ai.control.speechRecognition", "default");
+pref("browser.ai.control.generatedWidgets", "default");
 
 // Enable the experimental machine learning inference engine.
 pref("browser.ml.enable", true);
@@ -3662,6 +3673,14 @@ pref("browser.pageextractor.youtube.enabled", true);
 // How long, in milliseconds, to wait for the YouTube transcript panel to render
 // after it is opened before giving up and returning metadata alone.
 pref("browser.pageextractor.youtube.timeoutMs", 3000);
+
+// Read Google Docs documents through their plain HTML view during page
+// extraction.
+pref("browser.pageextractor.googledocs.enabled", true);
+
+// How long, in milliseconds, to wait for a Google Docs plain HTML view before
+// keeping the generic page extraction.
+pref("browser.pageextractor.googledocs.timeoutMs", 5000);
 
 // When a user cancels this number of authentication dialogs coming from
 // a single web page in a row, all following authentication dialogs will
@@ -3780,7 +3799,7 @@ pref("services.common.log.logger.tokenserverclient", "Debug");
   pref("services.sync.engine.addresses.available", false);
   pref("services.sync.engine.creditcards.available", false);
 
-  pref("services.sync.perDeviceEngineChoices", false);
+  pref("services.sync.perDeviceEngineChoices", true);
 
   // If true, add-on sync ignores changes to the user-enabled flag. This
   // allows people to have the same set of add-ons installed across all
@@ -3942,7 +3961,12 @@ pref("devtools.errorconsole.deprecation_warnings", true);
 // Enable the DevTools remote debugging connection prompt.
 // Typically displayed when using the Browser Toolbox or about:debugging's
 // remote debugging.
-pref("devtools.debugger.prompt-connection", true, sticky);
+#ifdef MOZILLA_OFFICIAL
+  pref("devtools.debugger.prompt-connection", true, sticky);
+#else
+  // In local builds, don't show the Browser Toolbox prompt.
+  pref("devtools.debugger.prompt-connection", false, sticky);
+#endif
 
 #ifdef MOZILLA_OFFICIAL
   // Disable debugging chrome.
@@ -4154,6 +4178,17 @@ pref("extensions.formautofill.creditCards.storage.rust.migrationTestAttempts", 0
 // Firefox, which gives up after a budget: the enabled pref above is then
 // treated as false while this stays at the budget.
 pref("extensions.formautofill.creditCards.storage.rust.migrationAttempts", 0);
+// How many of those attempts in a row failed with a card whose number would not
+// decrypt. Managed by Firefox.
+pref("extensions.formautofill.creditCards.storage.rust.migrationUndecryptableAttempts", 0);
+// Whether the migration may leave out cards whose number would not decrypt,
+// rather than failing on them. Set through the Nimbus feature
+// autofill-credit-cards-drop-undecryptable.
+pref("extensions.formautofill.creditCards.storage.rust.dropUndecryptable", false);
+// Once that many attempts have failed, the last of them failing to decrypt a
+// card too, cards whose number would not decrypt are left out of the migration
+// rather than failing it.
+pref("extensions.formautofill.creditCards.storage.rust.dropUndecryptableAfterAttempts", 3);
 pref("extensions.formautofill.creditCards.supported", "on");
 pref("extensions.formautofill.creditCards.enabled", true);
 pref("extensions.formautofill.creditCards.ignoreAutocompleteOff", true);

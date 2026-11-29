@@ -199,6 +199,34 @@ class ReaderViewMiddlewareTest {
     }
 
     @Test
+    fun `GIVEN a reader page for an article WHEN a non-http active URL is reported THEN the article URL is kept`() {
+        val articleUrl = "https://www.mozilla.org/article1"
+        val tab =
+            createTab(
+                articleUrl,
+                id = "test-tab1",
+                readerState =
+                    ReaderState(
+                        active = true,
+                        baseUrl = "moz-extension://123",
+                        activeUrl = articleUrl,
+                    ),
+            )
+        val store =
+            BrowserStore(
+                initialState = BrowserState(tabs = listOf(tab)),
+                middleware = listOf(ReaderViewMiddleware()),
+            )
+
+        listOf("javascript:alert(1)", "jav\tascript:alert(1)", "file:///sdcard/a.html", "data:text/html,a").forEach {
+            store.dispatch(ReaderAction.UpdateReaderActiveUrlAction(tab.id, activeUrl = it))
+        }
+
+        assertEquals(articleUrl, store.state.findTab(tab.id)!!.readerState.activeUrl)
+        assertEquals(articleUrl, store.state.findTab(tab.id)!!.content.url)
+    }
+
+    @Test
     fun `GIVEN navigating to a new URL WHEN that is not a reader mode URL THEN clear reader mode status for the tab`() {
         val tab =
             createTab(

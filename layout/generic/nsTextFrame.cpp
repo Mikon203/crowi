@@ -740,8 +740,20 @@ static void UnhookTextRunFromFrames(gfxTextRun* aTextRun,
         aStartContinuation = nullptr;
       }
     }
-    NS_ASSERTION(destroyFromIndex >= 0,
-                 "aStartContinuation wasn't found in multi flow text run");
+    // If aStartContinuation was given but never found in any owner's
+    // continuation chain, destroyFromIndex is still -1 here, and the code
+    // below would store uint32_t(-1) in mMappedFlowCount. Later walks of
+    // the user data would then read far past the end of the allocation.
+    // (See https://bugzilla.mozilla.org/show_bug.cgi?id=2087928)
+    MOZ_DIAGNOSTIC_ASSERT(
+        destroyFromIndex >= 0,
+        "aStartContinuation wasn't found in multi flow text run");
+    if (MOZ_UNLIKELY(destroyFromIndex < 0)) {
+      // aStartContinuation wasn't found, so nothing above modified any
+      // frame or the user data. Leave the user data as it is rather than
+      // storing uint32_t(-1) in mMappedFlowCount.
+      return;
+    }
     if (destroyFromIndex == 0) {
       DestroyTextRunUserData(aTextRun);
     } else {
@@ -1786,53 +1798,61 @@ bool BuildTextRunsScanner::IsTextRunValidForMappedFlows(
 void BuildTextRunsScanner::FlushFrames(bool aFlushLineBreaks,
                                        bool aSuppressTrailingBreak) {
   RefPtr<gfxTextRun> textRun;
-  if (!mMappedFlows.IsEmpty()) {
-    if (!mSkipIncompleteTextRuns && mCurrentFramesAllSameTextRun &&
-        !!(mCurrentFramesAllSameTextRun->GetFlags2() &
-           nsTextFrameUtils::Flags::IncomingWhitespace) ==
-            !!(mCurrentRunContextInfo &
-               nsTextFrameUtils::INCOMING_WHITESPACE) &&
-        !!(mCurrentFramesAllSameTextRun->GetFlags() &
-           gfx::ShapedTextFlags::TEXT_INCOMING_ARABICCHAR) ==
-            !!(mCurrentRunContextInfo &
-               nsTextFrameUtils::INCOMING_ARABICCHAR) &&
-        IsTextRunValidForMappedFlows(mCurrentFramesAllSameTextRun)) {
-      // Optimization: We do not need to (re)build the textrun.
-      textRun = mCurrentFramesAllSameTextRun;
 
-      if (mDoLineBreaking) {
-        // Feed this run's text into the linebreaker to provide context.
-        if (!SetupLineBreakerContext(textRun)) {
-          return;
+  // Single-iteration do-while to allow `break` to jump to finalization code in
+  // case of allocation failure in SetupLineBreakerContext or AppendElements.
+  do {
+    if (!mMappedFlows.IsEmpty()) {
+      if (!mSkipIncompleteTextRuns && mCurrentFramesAllSameTextRun &&
+          !!(mCurrentFramesAllSameTextRun->GetFlags2() &
+             nsTextFrameUtils::Flags::IncomingWhitespace) ==
+              !!(mCurrentRunContextInfo &
+                 nsTextFrameUtils::INCOMING_WHITESPACE) &&
+          !!(mCurrentFramesAllSameTextRun->GetFlags() &
+             gfx::ShapedTextFlags::TEXT_INCOMING_ARABICCHAR) ==
+              !!(mCurrentRunContextInfo &
+                 nsTextFrameUtils::INCOMING_ARABICCHAR) &&
+          IsTextRunValidForMappedFlows(mCurrentFramesAllSameTextRun)) {
+        // Optimization: We do not need to (re)build the textrun.
+        textRun = mCurrentFramesAllSameTextRun;
+
+        if (mDoLineBreaking) {
+          // Feed this run's text into the linebreaker to provide context.
+          // Note that SetupLineBreakerContext returns false in case of an
+          // internal allocation failure.
+          if (!SetupLineBreakerContext(textRun)) {
+            break;
+          }
         }
-      }
 
-      // Update mNextRunContextInfo appropriately
-      mNextRunContextInfo = nsTextFrameUtils::INCOMING_NONE;
-      if (textRun->GetFlags2() & nsTextFrameUtils::Flags::TrailingWhitespace) {
-        mNextRunContextInfo |= nsTextFrameUtils::INCOMING_WHITESPACE;
-      }
-      if (textRun->GetFlags() &
-          gfx::ShapedTextFlags::TEXT_TRAILING_ARABICCHAR) {
-        mNextRunContextInfo |= nsTextFrameUtils::INCOMING_ARABICCHAR;
-      }
-    } else {
-      AutoTArray<uint8_t, BIG_TEXT_NODE_SIZE> buffer;
-      uint32_t bufferSize = mMaxTextLength * (mDoubleByteText ? 2 : 1);
-      if (bufferSize < mMaxTextLength || bufferSize == UINT32_MAX ||
-          !buffer.AppendElements(bufferSize, fallible)) {
-        return;
-      }
-      textRun = BuildTextRunForFrames(buffer.Elements());
-      if (textRun) {
-        if (gfxPlatform::GetPlatform()->OpenTypeSVGEnabled()) {
-          // Record the textrun for call to CreateObserversForAnimatedGlyphs,
-          // done after line-breaking etc is complete.
-          mCreatedTextRuns.AppendElement(textRun);
+        // Update mNextRunContextInfo appropriately
+        mNextRunContextInfo = nsTextFrameUtils::INCOMING_NONE;
+        if (textRun->GetFlags2() &
+            nsTextFrameUtils::Flags::TrailingWhitespace) {
+          mNextRunContextInfo |= nsTextFrameUtils::INCOMING_WHITESPACE;
+        }
+        if (textRun->GetFlags() &
+            gfx::ShapedTextFlags::TEXT_TRAILING_ARABICCHAR) {
+          mNextRunContextInfo |= nsTextFrameUtils::INCOMING_ARABICCHAR;
+        }
+      } else {
+        AutoTArray<uint8_t, BIG_TEXT_NODE_SIZE> buffer;
+        uint32_t bufferSize = mMaxTextLength * (mDoubleByteText ? 2 : 1);
+        if (bufferSize < mMaxTextLength || bufferSize == UINT32_MAX ||
+            !buffer.AppendElements(bufferSize, fallible)) {
+          break;
+        }
+        textRun = BuildTextRunForFrames(buffer.Elements());
+        if (textRun) {
+          if (gfxPlatform::GetPlatform()->OpenTypeSVGEnabled()) {
+            // Record the textrun for call to CreateObserversForAnimatedGlyphs,
+            // done after line-breaking etc is complete.
+            mCreatedTextRuns.AppendElement(textRun);
+          }
         }
       }
     }
-  }
+  } while (false);
 
   if (aFlushLineBreaks) {
     FlushLineBreaks(aSuppressTrailingBreak ? nullptr : textRun.get());
@@ -3159,6 +3179,7 @@ void BuildTextRunsScanner::AssignTextRun(gfxTextRun* aTextRun,
       if (oldTextRun) {
         nsTextFrame* firstFrame = nullptr;
         uint32_t startOffset = 0;
+        bool flowFound = true;
         if (oldTextRun->GetFlags2() & nsTextFrameUtils::Flags::IsSimpleFlow) {
           firstFrame = GetFrameForSimpleFlow(oldTextRun);
         } else {
@@ -3172,7 +3193,13 @@ void BuildTextRunsScanner::AssignTextRun(gfxTextRun* aTextRun,
             if (flow) {
               startOffset = flow->mDOMOffsetToBeforeTransformOffset;
             } else {
-              NS_ERROR("Can't find flow containing frame 'f'");
+              flowFound = false;
+              // Distinct from the assertion in UnhookTextRunFromFrames, so
+              // crash reports tell "f's content isn't in the old run's
+              // flows" apart from "f isn't reachable from any flow owner".
+              // (See https://bugzilla.mozilla.org/show_bug.cgi?id=2087928)
+              MOZ_DIAGNOSTIC_ASSERT(false,
+                                    "Can't find flow containing frame 'f'");
             }
           }
         }
@@ -3180,7 +3207,9 @@ void BuildTextRunsScanner::AssignTextRun(gfxTextRun* aTextRun,
         // Optimization: if |f| is the first frame in the flow then there are no
         // prev-continuations that use |oldTextRun|.
         nsTextFrame* clearFrom = nullptr;
-        if (MOZ_UNLIKELY(f != firstFrame)) {
+        // If we couldn't locate f's flow, startOffset is meaningless, so don't
+        // try a partial clear; just clear the text run.
+        if (MOZ_UNLIKELY(f != firstFrame && flowFound)) {
           // If all the frames in the mapped flow starting at |f| (inclusive)
           // are empty then we let the prev-continuations keep the old text run.
           gfxSkipCharsIterator iter(oldTextRun->GetSkipChars(), startOffset,
@@ -10499,11 +10528,6 @@ static nsRect RoundOut(const gfxRect& aRect) {
 }
 
 nsRect nsTextFrame::ComputeTightBounds(DrawTarget* aDrawTarget) const {
-  if (Style()->HasTextDecorationLines() || HasAnyStateBits(TEXT_HYPHEN_BREAK)) {
-    // This is conservative, but OK.
-    return InkOverflowRect();
-  }
-
   gfxSkipCharsIterator iter =
       const_cast<nsTextFrame*>(this)->EnsureTextRun(nsTextFrame::eInflated);
   if (!mTextRun) {
@@ -10707,12 +10731,35 @@ void nsTextFrame::SetLength(int32_t aLength, nsLineLayout* aLineLayout,
   // our empty next-in-flow, it will take text from its next-in-flow and
   // dirty that line.
 
+  // If we're currently empty, the text we're about to take over may belong to
+  // a different bidi paragraph than the one we were created for (e.g. we were
+  // left empty when the text before a preserved newline was pulled back into
+  // an earlier frame, and the text after the newline is in the next
+  // paragraph). In that case we need to copy the bidi levels from the first
+  // frame that actually has text to give us.
+  bool needBidiFromSource = GetContentLength() == 0;
+  bool bidiLevelsChanged = false;
+
   // Note that in the process we may end up removing some frames from
   // the flow if they end up empty.
   nsTextFrame* framesToRemove = nullptr;
   while (f && f->mContentOffset < end) {
+    if (needBidiFromSource && f->GetContentLength() > 0) {
+      // This must happen before we update f's offset below (which empties it),
+      // and before f could be removed from the flow.
+      needBidiFromSource = false;
+      if (f->HasAnyStateBits(NS_FRAME_IS_BIDI)) {
+        FrameBidiData bidi = f->GetBidiData();
+        bidiLevelsChanged = GetBidiData().embeddingLevel != bidi.embeddingLevel;
+        SetProperty(
+            BidiDataProperty(),
+            FrameBidiData{bidi.baseLevel, bidi.embeddingLevel, kBidiLevelNone});
+        AddStateBits(NS_FRAME_IS_BIDI);
+      }
+    }
     f->mContentOffset = end;
-    if (f->GetTextRun(nsTextFrame::eInflated) != mTextRun) {
+    if (bidiLevelsChanged ||
+        f->GetTextRun(nsTextFrame::eInflated) != mTextRun) {
       ClearTextRuns();
       f->ClearTextRuns();
     }

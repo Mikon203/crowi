@@ -10,6 +10,8 @@
 ChromeUtils.defineESModuleGetters(this, {
   AIWindow:
     "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs",
+  AIWindowToolbarButtons:
+    "moz-src:///browser/components/aiwindow/ui/modules/AIWindowToolbarButtons.sys.mjs",
   AIWindowUI:
     "moz-src:///browser/components/aiwindow/ui/modules/AIWindowUI.sys.mjs",
   AIWindowTestUtils: "resource://testing-common/AIWindowTestUtils.sys.mjs",
@@ -266,6 +268,47 @@ const MOCK_RS_RECORDS = [
       prompts: "Tabs:\n{titles}",
       version: "v2.0",
     },
+    // agent-monitor-setup resolves through the v2 modular path. Its prompts
+    // render what a suggestion is grounded in, so they need the placeholders
+    // and the block tags the real prompts have.
+    {
+      kind: "params",
+      feature: "agent-monitor-setup",
+      model: "test-model",
+      service_type: "agent",
+      purpose: "monitor",
+      parameters: {},
+      modules: [
+        { name: "system-instructions", version: "v1.0" },
+        { name: "user-data", version: "v1.0" },
+      ],
+      version: "v1.0",
+      is_default: true,
+    },
+    {
+      kind: "module",
+      feature: "agent-monitor-setup",
+      module: "system-instructions",
+      model: "test-model",
+      prompts: "Suggest a task name and a condition in {language}.",
+      version: "v1.0",
+    },
+    {
+      kind: "module",
+      feature: "agent-monitor-setup",
+      module: "user-data",
+      model: "test-model",
+      prompts: [
+        "{#pages}Pages to watch:\n{pages}\n{/pages}",
+        "{#existingTitles}Existing task names:\n{existingTitles}\n{/existingTitles}",
+        "{#memories}<memories>\n{memories}\n</memories>\n{/memories}",
+        "{#chatHistory}<recent_chat>\n{chatHistory}\n</recent_chat>\n{/chatHistory}",
+        "{#previousDrafts}<earlier_drafts>\n{previousDrafts}\n</earlier_drafts>\n{/previousDrafts}",
+        "{#pageText}<page_text>\n{pageText}\n</page_text>\n{/pageText}",
+        "Language: {language}",
+      ].join("\n"),
+      version: "v1.0",
+    },
     {
       kind: "module",
       feature: "browser-context",
@@ -284,7 +327,110 @@ const MOCK_RS_RECORDS = [
     },
   ]);
 
+// Auto's chat record, routing to an existing model choice like the real one.
+const MOCK_AUTO_RS_RECORD = (() => {
+  const {
+    AUTO_MODEL_CHOICE_ID,
+    FALLBACK_MODELS,
+    FEATURE_MAJOR_VERSIONS,
+    MODEL_FEATURES,
+  } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/aiwindow/models/Utils.sys.mjs"
+  );
+  return {
+    kind: "params",
+    feature: MODEL_FEATURES.CHAT,
+    model: "auto",
+    inference_model: FALLBACK_MODELS[1].model,
+    model_details: FALLBACK_MODELS[1],
+    model_choice_id: AUTO_MODEL_CHOICE_ID,
+    service_type: "ai",
+    purpose: "chat",
+    parameters: {},
+    version: `v${FEATURE_MAJOR_VERSIONS[MODEL_FEATURES.CHAT]}.0`,
+  };
+})();
+
+const AUTO_MODEL_PREF = "browser.smartwindow.firstrun.singlePageWithAutoModel";
+
+/**
+ * Opens a Smart Window with a model choice and the auto model’s routing record
+ * in Remote Settings.
+ *
+ * @param {object} options
+ * @param {boolean} [options.enabled] - Value of the auto model pref
+ * @param {string} [options.modelChoice] - Default model choice
+ * @param {?object} [options.autoRecord] - The auto model’s routing record in
+ *   Remote Settings, or null for none
+ * @param {(fixture: {win: Window, browser: MozBrowser, engineManager: MockEngineManager}) => Promise<void>} task
+ */
+async function withModelChoiceWindow(
+  {
+    enabled = true,
+    modelChoice = Services.prefs.getStringPref(
+      "browser.smartwindow.firstrun.modelChoice",
+      ""
+    ),
+    autoRecord = MOCK_AUTO_RS_RECORD,
+  },
+  task
+) {
+  const { _clearModelsDataCacheForTesting } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/aiwindow/models/Utils.sys.mjs"
+  );
+  const { MockEngineManager } = ChromeUtils.importESModule(
+    "resource://testing-common/AIWindowTestUtils.sys.mjs"
+  );
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      [AUTO_MODEL_PREF, enabled],
+      ["browser.smartwindow.firstrun.modelChoice", modelChoice],
+    ],
+  });
+  const engineManager = new MockEngineManager();
+  let win;
+  try {
+    _setRemoteClientForTesting({
+      get: async () =>
+        autoRecord ? [...MOCK_RS_RECORDS, autoRecord] : MOCK_RS_RECORDS,
+    });
+    _clearModelsDataCacheForTesting();
+    win = await openAIWindow();
+    await task({ win, browser: win.gBrowser.selectedBrowser, engineManager });
+  } finally {
+    if (win) {
+      await BrowserTestUtils.closeWindow(win);
+    }
+    await engineManager.rejectAllRequests();
+    engineManager.cleanupMocks();
+    _setRemoteClientForTesting({ get: async () => MOCK_RS_RECORDS });
+    _clearModelsDataCacheForTesting();
+    await SpecialPowers.popPrefEnv();
+  }
+}
+
+// Cleanup functions run in the order they were registered, so registering this
+// first closes the shared windows before the test search engine is removed:
+// a window left open would query the restored default engine.
+const gSharedWindows = new Set();
+
 add_setup(async function () {
+  registerCleanupFunction(async () => {
+    for (const win of gSharedWindows) {
+      await BrowserTestUtils.closeWindow(win);
+    }
+    gSharedWindows.clear();
+  });
+
+  if (parseInt(Services.env.get("MOZ_CHAOSMODE"), 16)) {
+    // When running chaos mode in --verify test runs, the amount of time
+    // that we spend on animations dramatically increases the time that
+    // tests take to run, to the point that some of the tests time out.
+    await SpecialPowers.pushPrefEnv({
+      set: [["ui.prefersReducedMotion", 1]],
+    });
+  }
+
   await SpecialPowers.pushPrefEnv({
     set: [
       ["browser.smartwindow.endpoint", "http://localhost:0/v1"],
@@ -332,6 +478,7 @@ add_setup(async function () {
   registerCleanupFunction(() => {
     _setLoadPromptForTesting(null);
   });
+  registerCleanupFunction(clearSmartWindowUsagePrefs);
 });
 
 /**
@@ -420,6 +567,51 @@ async function openAIWindowSidebar(win, url = "about:blank") {
 }
 
 /**
+ * Clears the prefs a Smart Window writes while it is in use, so they do not
+ * outlive the test file that opened it.
+ */
+function clearSmartWindowUsagePrefs() {
+  Services.prefs.clearUserPref("browser.smartwindow.lastSmartWindowUsageTime");
+  Services.prefs.clearUserPref("browser.smartwindow.lastLLMTelemetryRunTime");
+  Services.prefs.clearUserPref("places.semanticHistory.initialized");
+}
+
+/**
+ * Opens the Smart Window that a file's tests share, closed after them.
+ *
+ * @returns {Promise<ChromeWindow>}
+ */
+async function openSharedAIWindow() {
+  const win = await openAIWindow();
+  gSharedWindows.add(win);
+  return win;
+}
+
+/**
+ * Replaces every tab in the window with a fresh Smart Window full page, so a
+ * test starts on a new page and the window only holds the tabs it opens. The
+ * replaced tabs skip session history, which the smartbar also offers. Needs
+ * browser.newtab.preload=false: the new tab can otherwise take the preloaded
+ * page and never finish loading.
+ *
+ * @param {ChromeWindow} win
+ * @returns {Promise<Element>} The page's ai-window element.
+ */
+async function openOnlyAIWindowTab(win) {
+  const tab = await BrowserTestUtils.openNewForegroundTab(
+    win.gBrowser,
+    AIWINDOW_URL
+  );
+  for (const other of win.gBrowser.tabs.filter(t => t != tab)) {
+    BrowserTestUtils.removeTab(other, { skipSessionStore: true });
+  }
+  return TestUtils.waitForCondition(
+    () => tab.linkedBrowser.contentDocument?.querySelector("ai-window"),
+    "Wait for ai-window element"
+  );
+}
+
+/**
  * NOTE: If using to navigate to https://example.com/ make sure
  * to use a trailing slash in the URL or this function will hang.
  *
@@ -444,6 +636,46 @@ async function getPromptButtons(browser) {
     "Wait for smartwindow-prompts element"
   );
   return promptsEl.shadowRoot.querySelectorAll(".sw-prompt-button");
+}
+
+/**
+ * Waits for the ai-window's resume cards to load.
+ *
+ * @param {Browser} browser
+ * @returns {Promise<Element>} The ai-window element
+ */
+async function waitForResumeCards(browser) {
+  const aiWindow = await TestUtils.waitForCondition(
+    () => browser.contentDocument?.querySelector("ai-window"),
+    "Wait for ai-window element"
+  );
+  await TestUtils.waitForCondition(
+    () => aiWindow.resumeCards.length,
+    "Wait for resume cards to load"
+  );
+  return aiWindow;
+}
+
+/**
+ * @param {Element} aiWindow
+ * @returns {Array<Element>} The rendered smartwindow-resume-card elements
+ */
+function getResumeCardElements(aiWindow) {
+  const section = aiWindow.shadowRoot.querySelector(
+    "smartwindow-resume-section"
+  );
+  return Array.from(
+    section?.shadowRoot.querySelectorAll("smartwindow-resume-card") ?? []
+  );
+}
+
+/**
+ * Clicks a resume card's body, which resumes the card.
+ *
+ * @param {Element} card - The smartwindow-resume-card element
+ */
+function clickResumeCard(card) {
+  card.shadowRoot.querySelector(".resume-card-title").click();
 }
 
 async function getDismissButton(browser) {
@@ -513,6 +745,9 @@ async function _stubResumeActivityGenerationCore(
 
   const originalAvailableLocales = Services.locale.availableLocales;
   const originalRequestedLocales = Services.locale.requestedLocales;
+  const hadRequestedPref = Services.prefs.prefHasUserValue(
+    "intl.locale.requested"
+  );
   Services.locale.availableLocales = ["en-US"];
   Services.locale.requestedLocales = ["en-US"];
 
@@ -529,6 +764,10 @@ async function _stubResumeActivityGenerationCore(
       }
       Services.locale.availableLocales = originalAvailableLocales;
       Services.locale.requestedLocales = originalRequestedLocales;
+      // Setting requestedLocales leaves a user value even when restoring one.
+      if (!hadRequestedPref) {
+        Services.prefs.clearUserPref("intl.locale.requested");
+      }
     },
   };
 }
@@ -595,9 +834,17 @@ async function stubResumeActivityGenerationPool(sb, memoryCount) {
     url: `https://example.com/pool-${i}`,
     title: `Example ${i}`,
   }));
+  // Memory `i` is `i` days old with `i` component summaries, so suggestions
+  // keep pool order and each card's telemetry is predictable.
   const memories = urls.map((page, i) => ({
     id: `pool-memory-${i}`,
     memory_summary: `Research topic ${i}`,
+    strength: i * 4.25,
+    created_at: Date.now() - i * 24 * 60 * 60 * 1000,
+    component_summaries: Array.from({ length: i }, () => ({
+      memory_summary: "Merged topic",
+      reasoning: "Merged",
+    })),
     sensitivity_category: MEMORY_SENSITIVITY_CATEGORY_NOT_SENSITIVE,
     source_ids: {
       history_source_ids: [PlacesUtils.history.hashURL(page.url)],
@@ -612,15 +859,16 @@ async function stubResumeActivityGenerationPool(sb, memoryCount) {
 }
 
 /**
- * Shared setup/teardown for tests that click a resume pill: enables the
- * memories prefs, stores a journey so a real pill renders,
- * opens the AI Window, and hands the caller its buttons to click. `run`
+ * Shared setup/teardown for tests that click a resume card: enables the
+ * memories prefs, stores a journey so a real card renders,
+ * opens the AI Window, and hands the caller its first card. `run`
  * supplies whatever additional stubs it needs (engine build, fetchWithHistory,
  * etc.) via its own sandbox before calling this.
  *
  * @param {object} sb - Sinon sandbox, owned and restored by the caller
  * @param {Function} run - Async callback invoked with
- *   {win, browser, aiWindow, buttons}
+ *   {win, browser, aiWindow, resumeCard, since}, where `since` is a
+ *   Date.now() value taken before the stub ran
  * @param {object} [options]
  * @param {?string} [options.token] - Token for mock-server-backed
  *   chat completion.
@@ -632,6 +880,7 @@ async function testResumeActivityClick(sb, run, { token } = {}) {
       ["browser.smartwindow.memories.generateFromHistory", true],
     ],
   });
+  const since = Date.now();
   const resumeActivityStubs = await stubResumeActivityGeneration(sb, {
     token,
   });
@@ -640,11 +889,12 @@ async function testResumeActivityClick(sb, run, { token } = {}) {
     win = await openAIWindow();
     const browser = win.gBrowser.selectedBrowser;
     const aiWindow = browser.contentDocument.querySelector("ai-window");
-    const buttons = await TestUtils.waitForCondition(async () => {
-      const found = await getPromptButtons(browser);
-      return found.length ? found : false;
-    }, "Wait for prompt buttons to replace loading skeletons");
-    await run({ win, browser, aiWindow, buttons });
+    await waitForResumeCards(browser);
+    const resumeCard = await TestUtils.waitForCondition(
+      () => getResumeCardElements(aiWindow)[0],
+      "Wait for a resume card to render"
+    );
+    await run({ win, browser, aiWindow, resumeCard, since });
   } finally {
     if (win) {
       await BrowserTestUtils.closeWindow(win);
@@ -652,129 +902,6 @@ async function testResumeActivityClick(sb, run, { token } = {}) {
     await resumeActivityStubs.cleanup();
     await SpecialPowers.popPrefEnv();
   }
-}
-
-/**
- * @typedef {object} EngineRunResponse
- * @property {string} [finalOutput] - The text content returned by the mock
- *   engine's run() method. Used by non-chat features like title generation.
- */
-
-/**
- * @typedef {object} StubEngineNetworkBoundariesConfig
- * @property {Set<string>} [passthroughFeatures] - Feature names that use the
- *   real openAIEngine.build (going through RemoteSettings, ML engine creation,
- *   and the mock HTTP server). All other features get a mock engine that
- *   resolves immediately. Defaults to new Set(["chat"]).
- * @property {string} [token] - Value that the stubbed
- *   getToken resolves with. Defaults to "mock-fxa-token".
- * @property {EngineRunResponse} [engineRunResponse] - What the mock engine's
- *   run() resolves with for non-passthrough features. Defaults to
- *   { finalOutput: "Mock" }.
- * @property {MockOpenAIServerOptions|null} [serverOptions] - Options passed
- *   to startMockOpenAI. When non-null, a mock server is started and the
- *   endpoint pref is pushed so passthrough features route to it. Defaults to
- *   {} which starts a server with startMockOpenAI defaults (single-chunk
- *   "Hello from mock." stream). Pass null to skip starting a server.
- */
-
-/**
- * @typedef {object} StubEngineNetworkBoundariesResult
- * @property {Function} restore - Async cleanup function that restores all
- *   stubs, pops the endpoint pref, and stops the mock server.
- * @property {number|null} port - The mock server's port number, or null when
- *   no server was started.
- * @property {Array<object>} capturedRequests - Array that collects every
- *   parsed request body sent to the mock server. Empty when no server was
- *   started. Mutate .length = 0 to clear between phases of a test.
- */
-
-/**
- * Stubs openAIEngine.build and AuthProvider.getToken so that
- * background async operations (title generation, conversation starters, etc.)
- * resolve immediately instead of going through RemoteSettings / ML engine
- * creation / FxA token fetching. Without this, fire-and-forget calls like
- * #addConversationTitle() can leave suspended async chains that prevent
- * window GC, causing leaked-window failures under --verify.
- *
- * Features listed in passthroughFeatures still use the real build path
- * (e.g. "chat" needs to hit the mock HTTP server).
- *
- * By default starts a mock OpenAI HTTP server and pushes the endpoint pref
- * so passthrough features route to it. Pass serverOptions: null to skip.
- *
- * Call the returned async restore function to clean up stubs, pop prefs, and
- * stop the server.
- *
- * @deprecated Please use MockEngineManager in AIWindowTestUtils.sys.mjs.
- *   TODO (Bug 2045844): Remove and replace existing usages across test files.
- * @param {StubEngineNetworkBoundariesConfig} [config]
- * @returns {Promise<StubEngineNetworkBoundariesResult>}
- */
-async function stubEngineNetworkBoundaries({
-  passthroughFeatures = new Set(["chat"]),
-  token = "mock-fxa-token",
-  engineRunResponse = { finalOutput: "Mock" },
-  serverOptions = {},
-} = {}) {
-  // Save the original build before stubbing so passthrough features (e.g.
-  // "chat") can still create a real engine that routes requests to the mock
-  // HTTP server via RemoteSettings + EngineProcess.
-  const originalBuild = openAIEngine.build.bind(openAIEngine);
-  const buildStub = sinon
-    .stub(openAIEngine, "build")
-    .callsFake(async (featureOrConfig, ...rest) => {
-      const feature =
-        typeof featureOrConfig === "object" && featureOrConfig !== null
-          ? featureOrConfig.feature
-          : featureOrConfig;
-      if (passthroughFeatures.has(feature)) {
-        return originalBuild(featureOrConfig, ...rest);
-      }
-      // Non-passthrough features get a mock engine whose methods resolve
-      // synchronously, preventing dangling async chains.
-      return {
-        feature,
-        model:
-          typeof featureOrConfig === "object"
-            ? featureOrConfig.model
-            : "test-model",
-        async run() {
-          return engineRunResponse;
-        },
-        runWithGenerator() {},
-      };
-    });
-
-  const tokenStub = sinon.stub(AuthProvider, "getToken").resolves(token);
-
-  const capturedRequests = [];
-  let server = null;
-  let port = null;
-  if (serverOptions) {
-    const callerOnRequest = serverOptions.onRequest;
-    ({ server, port } = startMockOpenAI({
-      ...serverOptions,
-      onRequest(body) {
-        capturedRequests.push(body);
-        callerOnRequest?.(body);
-      },
-    }));
-    await SpecialPowers.pushPrefEnv({
-      set: [["browser.smartwindow.endpoint", `http://localhost:${port}/v1`]],
-    });
-  }
-
-  async function restore() {
-    buildStub.restore();
-    tokenStub.restore();
-    if (server) {
-      await SpecialPowers.popPrefEnv();
-      await stopMockOpenAI(server);
-    }
-  }
-
-  return { restore, port, capturedRequests };
 }
 
 /**
@@ -1503,14 +1630,10 @@ async function switchSmartbarModel(browser, modelChoiceId) {
     );
     const modelSelect = smartbar.querySelector("input-model-select");
     const triggerButton = modelSelect.shadowRoot.querySelector("moz-button");
-    triggerButton.click();
-
     const panelList = modelSelect.shadowRoot.querySelector("panel-list");
-    await ContentTaskUtils.waitForMutationCondition(
-      panelList,
-      { attributes: true },
-      () => panelList.hasAttribute("open")
-    );
+    const shown = ContentTaskUtils.waitForEvent(panelList, "shown");
+    triggerButton.click();
+    await shown;
 
     const { getModelDisplayOrder } = ChromeUtils.importESModule(
       "moz-src:///browser/components/aiwindow/models/Utils.sys.mjs"
@@ -1817,5 +1940,22 @@ async function getUserMessageChipTypes(browser, messageIndex) {
     );
     const { websites } = chipContainer().wrappedJSObject;
     return websites.map(website => website.type);
+  });
+}
+
+/**
+ * Waits for the expected model in the smartbar model select.
+ *
+ * @param {MozBrowser} browser - The browser element
+ * @param {string} expectedModel - The expected model name
+ */
+async function waitForSelectedModel(browser, expectedModel) {
+  await SpecialPowers.spawn(browser, [expectedModel], async expected => {
+    const aiWindowElement = content.document.querySelector("ai-window");
+    await ContentTaskUtils.waitForMutationCondition(
+      aiWindowElement,
+      { attributes: true },
+      () => aiWindowElement.selectedModelId === expected
+    );
   });
 }

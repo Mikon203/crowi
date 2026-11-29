@@ -4,6 +4,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
+/**
+ * @import { PipelineOptions } from "chrome://global/content/ml/EngineProcess.sys.mjs"
+ */
+
 import { AuthProvider } from "moz-src:///browser/components/aiwindow/models/AuthProvider.sys.mjs";
 import { createEngine } from "chrome://global/content/ml/EngineProcess.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
@@ -43,6 +47,13 @@ export class openAIEngine {
    * @type {string | null}
    */
   model = null;
+
+  /**
+   * Model choice the engine was built for.
+   *
+   * @type {string | null}
+   */
+  modelChoiceId = null;
 
   /**
    * Engine ID used for creating the engine instance
@@ -86,6 +97,13 @@ export class openAIEngine {
    * @type {string | null}
    */
   #apiKey = null;
+
+  /**
+   * Whether the engine runs on device, where the token retry doesn't apply.
+   *
+   * @type {boolean}
+   */
+  #onDevice = false;
 
   /**
    * Checks whether a custom endpoint is configured via pref.
@@ -140,43 +158,58 @@ export class openAIEngine {
    *
    * @param {object} options
    * @param {string} options.model
+   * @param {string|null} [options.modelChoiceId]
    * @param {string} options.serviceType
    * @param {string} options.purpose
    * @param {string|null} [options.flowId]
    * @param {string} options.feature
    * @param {string} [options.baseURL] - Endpoint base URL
    * @param {string} [options.apiKey] - API key for the endpoint
+   * @param {Partial<PipelineOptions>} [options.onDeviceOptions] - Runs on device
+   *   with llama.cpp instead of the cloud endpoint. The caller terminates
+   *   `engineInstance` when finished.
    * @returns {Promise<openAIEngine>}
    */
   static async build({
     model,
+    modelChoiceId = null,
     serviceType,
     purpose,
     flowId,
     feature,
     baseURL = openAIEngine.endpoint,
     apiKey = "",
+    onDeviceOptions,
   }) {
     const engine = new openAIEngine();
-    const engineId = `${DEFAULT_ENGINE_ID}-${feature}-${model}`;
+    const engineId = `${DEFAULT_ENGINE_ID}-${feature}-${onDeviceOptions?.modelId ?? model}`;
     engine.#engineId = engineId;
     engine.feature = feature;
     engine.model = model;
+    engine.modelChoiceId = modelChoiceId;
     engine.#serviceType = serviceType;
     engine.#purpose = purpose;
     engine.#flowId = flowId;
     engine.#baseURL = baseURL;
     engine.#apiKey = apiKey;
-    engine.engineInstance = await openAIEngine.#createOpenAIEngine(
-      engineId,
-      serviceType,
-      purpose,
-      model,
-      flowId,
-      feature,
-      baseURL,
-      apiKey
-    );
+    engine.#onDevice = !!onDeviceOptions;
+    engine.engineInstance = onDeviceOptions
+      ? await openAIEngine._createEngine({
+          engineId,
+          featureId: feature,
+          flowId,
+          ...onDeviceOptions,
+        })
+      : await openAIEngine.#createOpenAIEngine(
+          engineId,
+          serviceType,
+          purpose,
+          model,
+          flowId,
+          feature,
+          baseURL,
+          apiKey
+        );
     return engine;
   }
 
@@ -307,9 +340,9 @@ export class openAIEngine {
     try {
       return await this.engineInstance.run(engineContent, { signal });
     } catch (ex) {
-      // Skip the token retry flow when using a custom endpoint,
+      // Skip the token retry flow on device or with a custom endpoint,
       // as the retry logic only applies to AuthProvider tokens.
-      if (!this._is401Error(ex) || this.isCustomEndpoint) {
+      if (!this._is401Error(ex) || this.isCustomEndpoint || this.#onDevice) {
         throw ex;
       }
 
@@ -396,9 +429,9 @@ export class openAIEngine {
         signal
       );
     } catch (ex) {
-      // Skip the token retry flow when using a custom endpoint,
+      // Skip the token retry flow on device or with a custom endpoint,
       // as the retry logic only applies to AuthProvider tokens.
-      if (!this._is401Error(ex) || this.isCustomEndpoint) {
+      if (!this._is401Error(ex) || this.isCustomEndpoint || this.#onDevice) {
         throw ex;
       }
 
@@ -489,11 +522,6 @@ async function* yieldUntilAborted(generator, signal) {
   }
 }
 
-XPCOMUtils.defineLazyPreferenceGetter(
-  openAIEngine,
-  "endpoint",
-  ENDPOINT_PREF,
-  DEFAULT_ENDPOINT
-);
+XPCOMUtils.defineLazyPreferenceGetter(openAIEngine, "endpoint", ENDPOINT_PREF);
 
-XPCOMUtils.defineLazyPreferenceGetter(openAIEngine, "apiKey", APIKEY_PREF, "");
+XPCOMUtils.defineLazyPreferenceGetter(openAIEngine, "apiKey", APIKEY_PREF);

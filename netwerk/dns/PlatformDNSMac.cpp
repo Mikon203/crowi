@@ -2,11 +2,16 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#include "PlatformDNSMac.h"
+
 #include <arpa/inet.h>
-#include <dns_sd.h>
+#include <errno.h>
 #include <poll.h>
+#include <resolv.h>
+#include <string.h>
 
 #include "GetAddrInfo.h"
+#include "mozilla/ScopeExit.h"
 #include "mozilla/StaticPrefs_network.h"
 #include "mozilla/glean/NetwerkMetrics.h"
 #include "mozilla/net/DNSPacket.h"
@@ -17,14 +22,33 @@ namespace mozilla::net {
 #define LOG(msg, ...) \
   MOZ_LOG(gGetAddrInfoLog, LogLevel::Debug, ("[DNS]: " msg, ##__VA_ARGS__))
 
-struct DNSContext {
-  nsresult mRv = NS_OK;
-  TypeRecordResultType* mResult;
-  nsCString mHost;
-  uint32_t* mTTL;
-  // Set to the TargetName when the response is an HTTPS AliasMode record.
-  nsCString mAliasName;
-};
+// Captures every unencrypted resolver configured on the system (all IPv4 and
+// IPv6 nameservers), using the BSD resolver API. Used for RFC 9462 DDR
+// verification: any of these resolvers may have answered the query, so
+// verification accepts a designated resolver whose certificate covers any one
+// of them.
+static void CaptureResolverAddrs(nsTArray<NetAddr>& aOut) {
+  struct __res_state res;
+  memset(&res, 0, sizeof(res));
+  if (int err = res_ninit(&res)) {
+    LOG("CaptureResolverAddrs: res_ninit failed with %d", err);
+    return;
+  }
+  auto cleanup = MakeScopeExit([&] { res_ndestroy(&res); });
+
+  size_t start = aOut.Length();
+  union res_sockaddr_union servers[MAXNS];
+  int count = res_getservers(&res, servers, MAXNS);
+  for (int i = 0; i < count; i++) {
+    NetAddr addr;
+    if (SockaddrToNetAddr(reinterpret_cast<const struct sockaddr*>(&servers[i]),
+                          addr)) {
+      AppendResolverAddr(aOut, addr);
+    }
+  }
+  LOG("CaptureResolverAddrs: captured %zu resolver address(es)",
+      aOut.Length() - start);
+}
 
 // Callback for DNSServiceQueryRecord
 void QueryCallback(DNSServiceRef aSDRef, DNSServiceFlags aFlags,
@@ -50,11 +74,13 @@ void QueryCallback(DNSServiceRef aSDRef, DNSServiceFlags aFlags,
 
   // Skip intermediate records (e.g. CNAMEs) returned when
   // kDNSServiceFlagsReturnIntermediates is set.
-  if (aRRType != TRRTYPE_HTTPSSVC) {
+  if (aRRType != context->mType) {
     return;
   }
 
-  // Process the rdata for HTTPS records (type 65)
+  context->mDone = !(aFlags & kDNSServiceFlagsMoreComing);
+
+  // Process the rdata for HTTPS (type 65) / SVCB (type 64) records
   if (aRDLen == 0) {
     context->mRv = NS_ERROR_UNKNOWN_HOST;
     return;
@@ -66,9 +92,14 @@ void QueryCallback(DNSServiceRef aSDRef, DNSServiceFlags aFlags,
     fullname.Rebind(aFullname, fullname.Length() - 1);
   }
 
+  const nsACString& origin =
+      context->mOriginHost
+          ? static_cast<const nsACString&>(*context->mOriginHost)
+          : static_cast<const nsACString&>(fullname);
+
   struct SVCB parsed;
   nsresult rv = DNSPacket::ParseHTTPS(
-      aRDLen, parsed, 0, (const unsigned char*)aRdata, aRDLen, fullname);
+      aRDLen, parsed, 0, (const unsigned char*)aRdata, aRDLen, origin);
   if (NS_FAILED(rv)) {
     LOG("ParseHTTPS failed\n");
     context->mRv = rv;
@@ -103,9 +134,11 @@ void QueryCallback(DNSServiceRef aSDRef, DNSServiceFlags aFlags,
 }
 
 nsresult ResolveHTTPSRecordImpl(const nsACString& aHost,
+                                const Maybe<nsCString>& aOriginHost,
                                 nsIDNSService::DNSFlags aFlags,
                                 TypeRecordResultType& aResult, uint32_t& aTTL,
-                                HTTPSAliasTarget& aAlias) {
+                                HTTPSAliasTarget& aAlias, uint16_t aType,
+                                nsTArray<NetAddr>* aResolverAddrs) {
   nsAutoCString host(aHost);
   nsAutoCString cname;
 
@@ -120,7 +153,9 @@ nsresult ResolveHTTPSRecordImpl(const nsACString& aHost,
   struct DNSContext context{
       .mResult = &aResult,
       .mHost = host,
+      .mOriginHost = aOriginHost,
       .mTTL = &aTTL,
+      .mType = aType,
   };
 
   DNSServiceRef sdRef;
@@ -128,7 +163,7 @@ nsresult ResolveHTTPSRecordImpl(const nsACString& aHost,
 
   err = DNSServiceQueryRecord(&sdRef, kDNSServiceFlagsReturnIntermediates,
                               0,  // All interfaces
-                              host.get(), TRRTYPE_HTTPSSVC, kDNSServiceClass_IN,
+                              host.get(), aType, kDNSServiceClass_IN,
                               QueryCallback, &context);
 
   if (err != kDNSServiceErr_NoError) {
@@ -144,25 +179,56 @@ nsresult ResolveHTTPSRecordImpl(const nsACString& aHost,
   // If the domain queried results in NXDOMAIN, then QueryCallback will
   // never get called, and poll will hang forever. We need to use a
   // timeout so that poll() eventually returns.
-  int result =
-      poll(&pfd, 1, StaticPrefs::network_dns_native_https_timeout_mac_msec());
-  if (result > 0 && (pfd.revents & POLLIN)) {
-    // Process the result
-    DNSServiceProcessResult(sdRef);
-  } else if (result < 0) {
-    LOG("poll() failed");
-  } else if (result == 0) {
-    LOG("poll timed out");
+  // DNSServiceProcessResult only handles the replies that have already
+  // arrived, and intermediate CNAMEs come before the HTTPS records, so keep
+  // processing until the HTTPS RRSet has been delivered.
+  TimeStamp deadline =
+      startTime + TimeDuration::FromMilliseconds(
+                      StaticPrefs::network_dns_native_https_timeout_mac_msec());
+  while (!context.IsComplete()) {
+    int timeout =
+        static_cast<int>((deadline - TimeStamp::Now()).ToMilliseconds());
+    if (timeout <= 0) {
+      LOG("poll timed out");
+      break;
+    }
+    int result = poll(&pfd, 1, timeout);
+    if (result < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      LOG("poll() failed");
+      break;
+    }
+    if (result == 0) {
+      LOG("poll timed out");
+      break;
+    }
+    if (!(pfd.revents & POLLIN)) {
+      LOG("poll() returned revents %d", pfd.revents);
+      break;
+    }
+    err = DNSServiceProcessResult(sdRef);
+    if (err != kDNSServiceErr_NoError) {
+      LOG("DNSServiceProcessResult failed: %d", err);
+      break;
+    }
   }
 
   // Cleanup
   DNSServiceRefDeallocate(sdRef);
-  mozilla::glean::networking::dns_native_https_call_time.AccumulateRawDuration(
-      TimeStamp::Now() - startTime);
+  if (aType == nsIDNSService::RESOLVE_TYPE_HTTPSSVC) {
+    mozilla::glean::networking::dns_native_https_call_time
+        .AccumulateRawDuration(TimeStamp::Now() - startTime);
+  }
 
   LOG("resolving %s done %x ttl=%u", host.get(), context.mRv, aTTL);
   if (NS_FAILED(context.mRv)) {
     return context.mRv;
+  }
+
+  if (aResolverAddrs) {
+    CaptureResolverAddrs(*aResolverAddrs);
   }
   if (aResult.is<Nothing>()) {
     if (!context.mAliasName.IsEmpty()) {

@@ -16,7 +16,6 @@ import mozilla.components.feature.ipprotection.store.state.AccountStatus
 import mozilla.components.feature.ipprotection.store.state.Country
 import mozilla.components.feature.ipprotection.store.state.IPProtectionState
 import mozilla.components.feature.ipprotection.store.state.Location
-import mozilla.components.feature.ipprotection.store.state.Recommended
 import mozilla.components.lib.state.Middleware
 import mozilla.components.lib.state.Store
 import mozilla.components.support.ktx.kotlin.toSnakeCase
@@ -56,7 +55,8 @@ internal class IPProtectionTelemetryMiddleware(
                 handleToggleFailedAction(store.state, action.error, action.operation)
             is IPProtectionAction.LocationAction.LocationSwitchFailed ->
                 handleLocationSwitchFailed(store.state, action.error)
-            is IPProtectionAction.LocationAction.LocationUpdateFailed -> handleLocationUpdateFailed(action.error)
+            is IPProtectionAction.LocationAction.LocationUpdateFailed ->
+                handleLocationUpdateFailed(store.state, action.error)
             is IPProtectionAction.LocationAction.LocationChanged -> handleLocationChanged(store.state, action)
             is IPProtectionAction.LocationAction.LocationReset -> handleLocationReset(store.state, action)
             is IPProtectionAction.LocationAction.PersistedLocationUnavailable ->
@@ -153,6 +153,7 @@ internal class IPProtectionTelemetryMiddleware(
                 serviceState = state.serviceStatus.name.toSnakeCase(),
                 proxyState = state.proxyStatus.toString().toSnakeCase(),
                 accountState = state.accountState.status.name.toSnakeCase(),
+                authProvider = state.currentAuthProvider.name.toSnakeCase(),
             )
         )
     }
@@ -205,20 +206,25 @@ internal class IPProtectionTelemetryMiddleware(
     }
 
     private fun handleLocationSwitchFailed(state: IPProtectionState, error: Throwable?) {
-        Vpn.locationSwitchError.record(extra = Vpn.LocationSwitchErrorExtra(errorCode = errorCodeOf(error)))
-        Vpn.locationChanged.record(
-            Vpn.LocationChangedExtra(
-                to = (state.locationState.previousLocation ?: Recommended).label,
-                operation = LocationChangeOperation.Reset.name.toSnakeCase(),
-                proxyState = state.proxyStatus.toString().toSnakeCase(),
-            )
+        Vpn.locationSwitchError.record(
+            extra =
+                Vpn.LocationSwitchErrorExtra(
+                    errorCode = errorCodeOf(error),
+                    authProvider = state.currentAuthProvider.name.toSnakeCase(),
+                )
         )
     }
 
     // The location list is fetched over the GeckoView event dispatcher, which rejects with an
     // exception that carries no message, so we report the class name instead of an error code.
-    private fun handleLocationUpdateFailed(error: Throwable) {
-        Vpn.locationUpdateError.record(extra = Vpn.LocationUpdateErrorExtra(errorCode = error::class.simpleName))
+    private fun handleLocationUpdateFailed(state: IPProtectionState, error: Throwable) {
+        Vpn.locationUpdateError.record(
+            extra =
+                Vpn.LocationUpdateErrorExtra(
+                    errorCode = error::class.simpleName,
+                    authProvider = state.currentAuthProvider.name.toSnakeCase(),
+                )
+        )
     }
 
     // FIXME(IPP) the engine should pass the error code through: https://bugzilla.mozilla.org/show_bug.cgi?id=2066553
@@ -246,7 +252,6 @@ private val Location.label: String
 private enum class LocationChangeOperation {
     UserAction,
     Restore,
-    Reset,
 }
 
 private enum class LocationResetOperation {
