@@ -1,0 +1,36 @@
+# Maintainer: Mikon203 <you@example.com>
+pkgname=crowi-browser-bin
+_name=crowi-browser
+_tag=v0.0.0
+pkgver=0.0.0
+pkgrel=1
+pkgdesc="Crowi Browser, a custom Gecko-based browser forked from Firefox (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/Mikon203/crowi"
+license=('MPL-2.0')
+depends=('gtk3' 'libxt' 'nss' 'alsa-lib' 'dbus' 'mime-types' 'ttf-font')
+optdepends=('libnotify: desktop notifications'
+            'pulseaudio: audio support'
+            'hunspell-en_US: spell checking')
+provides=("$_name")
+conflicts=("$_name")
+options=('!strip' '!debug')
+source=("$_name-$pkgver.tar.xz::$url/releases/download/$_tag/$_name-$_tag-linux-x86_64.tar.xz"
+        "$_name.desktop")
+sha256sums=('SKIP' 'SKIP')
+
+package() {
+  install -d "$pkgdir/opt/$_name"
+  cp -a "$srcdir/crowi/." "$pkgdir/opt/$_name/"
+
+  install -d "$pkgdir/usr/bin"
+  ln -s "/opt/$_name/crowi" "$pkgdir/usr/bin/$_name"
+
+  install -Dm644 "$srcdir/$_name.desktop" "$pkgdir/usr/share/applications/$_name.desktop"
+
+  for s in 16 32 48 64 128; do
+    icon="$srcdir/crowi/browser/chrome/icons/default/default$s.png"
+    [ -f "$icon" ] && install -Dm644 "$icon" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/$_name.png"
+  done
+  return 0
+}

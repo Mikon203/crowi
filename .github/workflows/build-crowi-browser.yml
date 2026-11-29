@@ -219,9 +219,64 @@ jobs:
           path: dist-out/*
           retention-days: 14
 
+  installer-windows:
+    name: Build Windows installer
+    needs: windows-build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout packaging files
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            crowi-packaging
+            browser/branding/crowi/firefox.ico
+          sparse-checkout-cone-mode: false
+
+      - name: Download Windows build
+        uses: actions/download-artifact@v4
+        with:
+          pattern: crowi-browser-windows-*
+          path: dl
+          merge-multiple: true
+
+      - name: Build installer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nsis unzip
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          mkdir staging
+          unzip -q dl/*.zip -d staging
+          APPDIR="$(find staging -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          echo "App dir: $APPDIR"
+          ls "$APPDIR" | head -50
+          if [ -f "$APPDIR/crowi.exe" ]; then
+            EXE=crowi.exe
+          else
+            EXE="$(cd "$APPDIR" && ls *.exe | grep -ivE 'crashreporter|updater|pingsender|plugin-container|minidump|nmhproxy|private_browsing|default-browser-agent|elevation|helper|launcher' | head -n 1)"
+          fi
+          test -n "$EXE" || { echo "Could not find the main exe"; exit 1; }
+          echo "Main exe: $EXE"
+          makensis -V2 \
+            -DVERSION="$VERSION" \
+            -DSRCDIR="$PWD/$APPDIR" \
+            -DEXE="$EXE" \
+            -DICON="$PWD/browser/branding/crowi/firefox.ico" \
+            -DOUTFILE="$PWD/crowi-browser-$TAG-setup.exe" \
+            crowi-packaging/windows/crowi.nsi
+          ls -lh crowi-browser-*-setup.exe
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: crowi-browser-windows-installer
+          path: crowi-browser-*-setup.exe
+          retention-days: 14
+
   release:
     name: Publish release
-    needs: [linux-build, windows-build]
+    needs: [linux-build, windows-build, installer-windows]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     steps:
@@ -231,10 +286,59 @@ jobs:
           path: release-files
           merge-multiple: true
 
-      - name: List files
-        run: ls -lh release-files
+      - name: Normalize asset names
+        run: |
+          cd release-files
+          TAG="${GITHUB_REF_NAME}"
+          ls *.tar.xz >/dev/null   # fails loudly if the Linux package isn't .tar.xz
+          mv *.tar.xz "crowi-browser-$TAG-linux-x86_64.tar.xz"
+          mv *.zip "crowi-browser-$TAG-win64.zip"
+          sha256sum * > SHA256SUMS
+          ls -lh
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           files: release-files/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}
+
+  aur:
+    name: Publish AUR package
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    env:
+      AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Skip notice
+        if: env.AUR_KEY == ''
+        run: echo "AUR_SSH_PRIVATE_KEY secret not set, skipping AUR publish."
+
+      - name: Checkout packaging files
+        if: env.AUR_KEY != ''
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: crowi-packaging
+
+      - name: Set version in PKGBUILD
+        if: env.AUR_KEY != ''
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          VER="${VER//-/_}"
+          sed -i "s/^pkgver=.*/pkgver=${VER}/; s/^_tag=.*/_tag=${TAG}/; s/^pkgrel=.*/pkgrel=1/" crowi-packaging/aur/PKGBUILD
+          grep -E '^(pkgver|_tag|pkgrel)=' crowi-packaging/aur/PKGBUILD
+
+      - name: Push to AUR
+        if: env.AUR_KEY != ''
+        uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+        with:
+          pkgname: crowi-browser-bin
+          pkgbuild: crowi-packaging/aur/PKGBUILD
+          assets: crowi-packaging/aur/crowi-browser.desktop
+          updpkgsums: true
+          commit_username: Mikon203
+          commit_email: ${{ secrets.AUR_EMAIL || 'noreply@github.com' }}
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: "Update to ${{ github.ref_name }}"
