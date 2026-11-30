@@ -259,6 +259,8 @@ jobs:
     needs: [prepare-release, windows-build]
     if: needs.prepare-release.outputs.publish == 'true'
     runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.prepare-release.outputs.tag }}
     steps:
       - name: Checkout packaging files
         uses: actions/checkout@v4
@@ -279,22 +281,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends nsis unzip
-          TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
           mkdir staging
           WIN_ZIP="$(find dl -maxdepth 1 -type f -name '*.zip' -print -quit)"
           test -n "$WIN_ZIP" || { echo "Windows build ZIP not found"; find dl -maxdepth 2 -type f; exit 1; }
-          python3 -m zipfile -e "$WIN_ZIP" staging
-          APPDIR="$(find staging -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          unzip -q "$WIN_ZIP" -d staging
+          MAIN_EXE="$(find staging -type f -iname '*.exe' ! -iname '*crashreporter*' ! -iname '*updater*' ! -iname '*pingsender*' ! -iname '*plugin-container*' ! -iname '*minidump*' ! -iname '*nmhproxy*' ! -iname '*private_browsing*' ! -iname '*default-browser-agent*' ! -iname '*elevation*' ! -iname '*helper*' ! -iname '*launcher*' -print -quit)"
+          test -n "$MAIN_EXE" || { echo "Could not find the main executable in $WIN_ZIP"; find staging -maxdepth 3 -type f | head -100; exit 1; }
+          APPDIR="$(dirname "$MAIN_EXE")"
+          EXE="$(basename "$MAIN_EXE")"
           echo "App dir: $APPDIR"
-          ls "$APPDIR" | head -50
-          if [ -f "$APPDIR/crowi.exe" ]; then
-            EXE=crowi.exe
-          else
-            EXE="$(cd "$APPDIR" && ls *.exe | grep -ivE 'crashreporter|updater|pingsender|plugin-container|minidump|nmhproxy|private_browsing|default-browser-agent|elevation|helper|launcher' | head -n 1)"
-          fi
-          test -n "$EXE" || { echo "Could not find the main exe"; exit 1; }
           echo "Main exe: $EXE"
+          test -s "$MAIN_EXE"
+          find "$APPDIR" -maxdepth 1 -type f | head -50
           makensis -V2 \
             -DVERSION="$VERSION" \
             -DSRCDIR="$PWD/$APPDIR" \
@@ -302,6 +301,8 @@ jobs:
             -DICON="$PWD/browser/branding/crowi/firefox.ico" \
             -DOUTFILE="$PWD/crowi-browser-$TAG-setup.exe" \
             crowi-packaging/windows/crowi.nsi
+          test -s "crowi-browser-$TAG-setup.exe"
+          file "crowi-browser-$TAG-setup.exe"
           ls -lh crowi-browser-*-setup.exe
 
       - name: Upload installer
@@ -361,6 +362,8 @@ jobs:
           curl -L --fail --retry 3 -o appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool.AppImage
           ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir "crowi-browser-$TAG-linux-x86_64.AppImage"
+          test -s "crowi-browser-$TAG-linux-x86_64.AppImage"
+          file "crowi-browser-$TAG-linux-x86_64.AppImage"
           DEB_VERSION="${TAG#v}"
           DEB_VERSION="$(printf '%s' "$DEB_VERSION" | sed 's/-/~/g')"
           PKG="crowi-browser_${DEB_VERSION}_amd64"
@@ -385,6 +388,8 @@ jobs:
            A community browser based on Mozilla Firefox.
           EOF
           dpkg-deb --build --root-owner-group "$PKG" "crowi-browser-$TAG-amd64.deb"
+          dpkg-deb --info "crowi-browser-$TAG-amd64.deb"
+          dpkg-deb --contents "crowi-browser-$TAG-amd64.deb" | grep -F "./usr/bin/crowi"
       - name: Build Flatpak bundle and repository archive
         env:
           TAG: ${{ needs.prepare-release.outputs.tag }}
@@ -436,9 +441,12 @@ jobs:
                 - type: dir
                   path: flatpak-stage
           EOF
-          flatpak-builder --user --install-deps-from=flathub --force-clean --repo=flatpak-repo flatpak-build crowi.yml
+          flatpak-builder --user --install-deps-from=flathub --default-branch="$TAG" --force-clean --repo=flatpak-repo flatpak-build crowi.yml
+          ostree refs --repo=flatpak-repo | grep -F "app/org.crowi.Crowi/x86_64/$TAG"
           flatpak build-bundle flatpak-repo "crowi-browser-$TAG.flatpak" org.crowi.Crowi "$TAG"
+          flatpak info --bundle "crowi-browser-$TAG.flatpak"
           tar -czf "crowi-flatpak-repo-$TAG.tar.gz" flatpak-repo
+          tar -tzf "crowi-flatpak-repo-$TAG.tar.gz" | grep -F "flatpak-repo/config"
       - name: Upload Linux packages
         uses: actions/upload-artifact@v4
         with:
