@@ -282,7 +282,9 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
           mkdir staging
-          unzip -q dl/*.zip -d staging
+          WIN_ZIP="$(find dl -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          test -n "$WIN_ZIP" || { echo "Windows build ZIP not found"; find dl -maxdepth 2 -type f; exit 1; }
+          python3 -m zipfile -e "$WIN_ZIP" staging
           APPDIR="$(find staging -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           echo "App dir: $APPDIR"
           ls "$APPDIR" | head -50
@@ -388,8 +390,8 @@ jobs:
           TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           sudo apt-get install -y flatpak flatpak-builder ostree
-          flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --system --noninteractive -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
           mkdir -p flatpak-source
           tar -xf download/*.tar.xz -C flatpak-source
           APPDIR="$(find flatpak-source -mindepth 1 -maxdepth 1 -type d | head -n 1)"
@@ -434,7 +436,7 @@ jobs:
                 - type: dir
                   path: flatpak-stage
           EOF
-          flatpak-builder --force-clean --repo=flatpak-repo flatpak-build crowi.yml
+          flatpak-builder --user --install-deps-from=flathub --force-clean --repo=flatpak-repo flatpak-build crowi.yml
           flatpak build-bundle flatpak-repo "crowi-browser-$TAG.flatpak" org.crowi.Crowi "$TAG"
           tar -czf "crowi-flatpak-repo-$TAG.tar.gz" flatpak-repo
       - name: Upload Linux packages
