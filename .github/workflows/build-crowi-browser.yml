@@ -263,7 +263,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends nsis unzip
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ needs.prepare-release.outputs.tag }}"
           VERSION="${TAG#v}"
           mkdir staging
           unzip -q dl/*.zip -d staging
@@ -483,7 +483,7 @@ jobs:
       - name: Set version in PKGBUILD
         if: env.AUR_KEY != ''
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ needs.prepare-release.outputs.tag }}"
           VER="${TAG#v}"
           VER="${VER//-/_}"
           sed -i "s/^pkgver=.*/pkgver=${VER}/; s/^_tag=.*/_tag=${TAG}/; s/^pkgrel=.*/pkgrel=1/" crowi-packaging/aur/PKGBUILD
