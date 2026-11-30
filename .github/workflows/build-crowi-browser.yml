@@ -340,9 +340,9 @@ jobs:
           exec "$HERE/usr/bin/crowi" "$@"
           EOF
           chmod +x AppDir/AppRun
-          curl -L --fail --retry 3 -o appimagetool.AppImage https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -L --fail --retry 3 -o appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool.AppImage
-          ./appimagetool.AppImage --appimage-extract-and-run AppDir "crowi-browser-$TAG-linux-x86_64.AppImage"
+          ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir "crowi-browser-$TAG-linux-x86_64.AppImage"
           DEB_VERSION="${TAG#v}"
           DEB_VERSION="${DEB_VERSION//-/~}"
           PKG="crowi-browser_${DEB_VERSION}_amd64"
@@ -373,7 +373,7 @@ jobs:
         run: |
           sudo apt-get install -y flatpak flatpak-builder ostree
           flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --system --noninteractive -y flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+          flatpak install --system --noninteractive -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
           mkdir -p flatpak-source
           tar -xf download/*.tar.xz -C flatpak-source
           APPDIR="$(find flatpak-source -mindepth 1 -maxdepth 1 -type d | head -n 1)"
@@ -388,7 +388,7 @@ jobs:
           cat > crowi.yml <<'EOF'
           app-id: org.crowi.Crowi
           runtime: org.freedesktop.Platform
-          runtime-version: '24.08'
+          runtime-version: '26.08'
           sdk: org.freedesktop.Sdk
           command: crowi-launch
           finish-args:
