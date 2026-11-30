@@ -244,7 +244,8 @@ jobs:
       - name: Collect artifact
         run: |
           mkdir -p dist-out
-          cp obj-crowi-win/dist/*.zip dist-out/
+          find obj-crowi-win/dist -maxdepth 1 -type f -name '*win64.zip' -exec cp {} dist-out/ \;
+          test -n "$(find dist-out -maxdepth 1 -type f -name '*win64.zip' -print -quit)" || { echo "Windows browser ZIP was not produced"; find obj-crowi-win/dist -maxdepth 1 -type f; exit 1; }
           ls -lh dist-out
 
       - name: Upload artifact
@@ -283,7 +284,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends nsis unzip
           VERSION="${TAG#v}"
           mkdir staging
-          WIN_ZIP="$(find dl -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          WIN_ZIP="$(find dl -maxdepth 1 -type f -name '*win64.zip' -print -quit)"
           test -n "$WIN_ZIP" || { echo "Windows build ZIP not found"; find dl -maxdepth 2 -type f; exit 1; }
           unzip -q "$WIN_ZIP" -d staging
           MAIN_EXE="$(find staging -type f -iname '*.exe' ! -iname '*crashreporter*' ! -iname '*updater*' ! -iname '*pingsender*' ! -iname '*plugin-container*' ! -iname '*minidump*' ! -iname '*nmhproxy*' ! -iname '*private_browsing*' ! -iname '*default-browser-agent*' ! -iname '*elevation*' ! -iname '*helper*' ! -iname '*launcher*' -print -quit)"
@@ -444,7 +445,11 @@ jobs:
           flatpak-builder --user --install-deps-from=flathub --default-branch="$TAG" --force-clean --repo=flatpak-repo flatpak-build crowi.yml
           ostree refs --repo=flatpak-repo | grep -F "app/org.crowi.Crowi/x86_64/$TAG"
           flatpak build-bundle flatpak-repo "crowi-browser-$TAG.flatpak" org.crowi.Crowi "$TAG"
-          flatpak info --bundle "crowi-browser-$TAG.flatpak"
+          test -s "crowi-browser-$TAG.flatpak"
+          file "crowi-browser-$TAG.flatpak"
+          ostree init --repo=flatpak-verify-repo --mode=archive-z2
+          flatpak build-import-bundle flatpak-verify-repo "crowi-browser-$TAG.flatpak"
+          ostree refs --repo=flatpak-verify-repo | grep -F "app/org.crowi.Crowi/x86_64/$TAG"
           tar -czf "crowi-flatpak-repo-$TAG.tar.gz" flatpak-repo
           tar -tzf "crowi-flatpak-repo-$TAG.tar.gz" | grep -F "flatpak-repo/config"
       - name: Upload Linux packages
