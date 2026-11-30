@@ -451,6 +451,7 @@ jobs:
           ls *.tar.xz >/dev/null   # fails loudly if the Linux package isn't .tar.xz
           mv *.tar.xz "crowi-browser-$TAG-linux-x86_64.tar.xz"
           mv *.zip "crowi-browser-$TAG-win64.zip"
+          mv crowi-browser-*-setup.exe "crowi-browser-$TAG-windows-setup.exe"
           sha256sum * > SHA256SUMS
           ls -lh
 
@@ -460,7 +461,7 @@ jobs:
           tag_name: ${{ needs.prepare-release.outputs.tag }}
           files: release-files/*
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}
+          prerelease: ${{ contains(needs.prepare-release.outputs.tag, 'alpha') || contains(needs.prepare-release.outputs.tag, 'beta') || contains(needs.prepare-release.outputs.tag, 'rc') }}
 
   aur:
     name: Publish AUR package
@@ -500,7 +501,7 @@ jobs:
           commit_username: Mikon203
           commit_email: ${{ secrets.AUR_EMAIL || 'noreply@github.com' }}
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          commit_message: "Update to ${{ github.ref_name }}"
+          commit_message: "Update to ${{ needs.prepare-release.outputs.tag }}"
  | sort -V | tail -n 1 || true)"
             if [[ -n "$latest" ]]; then
               minor="${latest#0.}"
