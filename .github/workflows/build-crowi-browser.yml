@@ -293,9 +293,148 @@ jobs:
           path: crowi-browser-*-setup.exe
           retention-days: 14
 
+  linux-packages:
+    name: Build Linux packages
+    needs: [prepare-release, linux-build]
+    if: needs.prepare-release.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout packaging assets
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            browser/branding/crowi/default256.png
+            crowi-packaging/aur/crowi-browser.desktop
+          sparse-checkout-cone-mode: false
+      - name: Download Linux build
+        uses: actions/download-artifact@v4
+        with:
+          pattern: crowi-browser-linux-*
+          path: download
+          merge-multiple: true
+      - name: Build AppImage and deb
+        env:
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils file zsync
+          mkdir -p staging
+          tar -xf download/*.tar.xz -C staging
+          APPDIR="$(find staging -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          test -x "$APPDIR/crowi"
+          mkdir -p AppDir/usr/lib/crowi AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp -a "$APPDIR"/. AppDir/usr/lib/crowi/
+          install -m 0644 browser/branding/crowi/default256.png AppDir/usr/share/icons/hicolor/256x256/apps/crowi.png
+          cat > AppDir/usr/bin/crowi <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/../lib/crowi/crowi" "$@"
+          EOF
+          chmod +x AppDir/usr/bin/crowi
+          sed 's|^Exec=.*|Exec=crowi %U|; s|^Icon=.*|Icon=crowi|' crowi-packaging/aur/crowi-browser.desktop > AppDir/usr/share/applications/crowi.desktop
+          cp AppDir/usr/share/applications/crowi.desktop AppDir/crowi.desktop
+          cp browser/branding/crowi/default256.png AppDir/crowi.png
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/crowi" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+          curl -L --fail --retry 3 -o appimagetool.AppImage https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool.AppImage
+          ./appimagetool.AppImage --appimage-extract-and-run AppDir "crowi-browser-$TAG-linux-x86_64.AppImage"
+          DEB_VERSION="${TAG#v}"
+          DEB_VERSION="${DEB_VERSION//-/~}"
+          PKG="crowi-browser_${DEB_VERSION}_amd64"
+          mkdir -p "$PKG/opt/crowi" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps" "$PKG/DEBIAN"
+          cp -a "$APPDIR"/. "$PKG/opt/crowi/"
+          cat > "$PKG/usr/bin/crowi" <<'EOF'
+          #!/bin/sh
+          exec /opt/crowi/crowi "$@"
+          EOF
+          chmod 0755 "$PKG/usr/bin/crowi"
+          sed 's|^Exec=.*|Exec=crowi %U|; s|^Icon=.*|Icon=crowi|' crowi-packaging/aur/crowi-browser.desktop > "$PKG/usr/share/applications/crowi.desktop"
+          install -m 0644 browser/branding/crowi/default256.png "$PKG/usr/share/icons/hicolor/256x256/apps/crowi.png"
+          cat > "$PKG/DEBIAN/control" <<EOF
+          Package: crowi-browser
+          Version: $DEB_VERSION
+          Section: web
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Crowi Browser contributors
+          Depends: libgtk-3-0, libdbus-glib-1-2, libxt6, libx11-xcb1, libasound2t64 | libasound2, libpulse0, libxcomposite1, libxdamage1, libxfixes3, libxrandr2, libgbm1, libdrm2, libnss3, libxss1
+          Description: Crowi Browser
+           A community browser based on Mozilla Firefox.
+          EOF
+          dpkg-deb --build --root-owner-group "$PKG" "crowi-browser-$TAG-amd64.deb"
+      - name: Build Flatpak bundle and repository archive
+        env:
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          sudo apt-get install -y flatpak flatpak-builder ostree
+          flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --system --noninteractive -y flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+          mkdir -p flatpak-source
+          tar -xf download/*.tar.xz -C flatpak-source
+          APPDIR="$(find flatpak-source -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          mkdir -p flatpak-stage/files/crowi
+          cp -a "$APPDIR"/. flatpak-stage/files/crowi/
+          cat > crowi-launch <<'EOF'
+          #!/bin/sh
+          exec /app/crowi/crowi "$@"
+          EOF
+          sed 's|^Exec=.*|Exec=crowi-launch %U|; s|^Icon=.*|Icon=org.crowi.Crowi|' crowi-packaging/aur/crowi-browser.desktop > crowi.desktop
+          cp browser/branding/crowi/default256.png crowi.png
+          cat > crowi.yml <<'EOF'
+          app-id: org.crowi.Crowi
+          runtime: org.freedesktop.Platform
+          runtime-version: '24.08'
+          sdk: org.freedesktop.Sdk
+          command: crowi-launch
+          finish-args:
+            - --share=network
+            - --share=ipc
+            - --socket=x11
+            - --socket=wayland
+            - --socket=pulseaudio
+            - --device=dri
+            - --filesystem=home
+          modules:
+            - name: crowi
+              buildsystem: simple
+              build-commands:
+                - install -Dm755 crowi-launch /app/bin/crowi-launch
+                - install -Dm644 crowi.desktop /app/share/applications/org.crowi.Crowi.desktop
+                - install -Dm644 crowi.png /app/share/icons/hicolor/256x256/apps/org.crowi.Crowi.png
+                - install -d /app/crowi
+                - cp -a files/crowi/. /app/crowi/
+              sources:
+                - type: file
+                  path: crowi-launch
+                - type: file
+                  path: crowi.desktop
+                - type: file
+                  path: crowi.png
+                - type: dir
+                  path: flatpak-stage
+          EOF
+          flatpak-builder --force-clean --repo=flatpak-repo flatpak-build crowi.yml
+          flatpak build-bundle flatpak-repo "crowi-browser-$TAG.flatpak" org.crowi.Crowi "$TAG"
+          tar -czf "crowi-flatpak-repo-$TAG.tar.gz" flatpak-repo
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: crowi-linux-packages
+          path: |
+            crowi-browser-*.AppImage
+            crowi-browser-*.deb
+            crowi-browser-*.flatpak
+            crowi-flatpak-repo-*.tar.gz
+          retention-days: 14
+
   release:
     name: Publish release
-    needs: [prepare-release, linux-build, windows-build, installer-windows]
+    needs: [prepare-release, linux-build, windows-build, installer-windows, linux-packages]
     if: needs.prepare-release.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     steps:
