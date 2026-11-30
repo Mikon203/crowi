@@ -360,7 +360,7 @@ jobs:
           chmod +x appimagetool.AppImage
           ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir "crowi-browser-$TAG-linux-x86_64.AppImage"
           DEB_VERSION="${TAG#v}"
-          DEB_VERSION="${DEB_VERSION//-/~}"
+          DEB_VERSION="$(printf '%s' "$DEB_VERSION" | sed 's/-/~/g')"
           PKG="crowi-browser_${DEB_VERSION}_amd64"
           mkdir -p "$PKG/opt/crowi" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps" "$PKG/DEBIAN"
           cp -a "$APPDIR"/. "$PKG/opt/crowi/"
