@@ -81,7 +81,7 @@ export function createDefaultBrowserConfig({
     control: "moz-promo",
     controlAttrs: {
       imagesrc: "chrome://global/skin/illustrations/kit-happy.svg",
-      imagedisplay: "cover",
+      imagedisplay: "padded",
     },
   };
 
@@ -103,7 +103,7 @@ export function createDefaultBrowserConfig({
     ],
     controlAttrs: {
       imagesrc: "chrome://global/skin/illustrations/kit-concerned.svg",
-      imagedisplay: "cover",
+      imagedisplay: "padded",
     },
   };
 
