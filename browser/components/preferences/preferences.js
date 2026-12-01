@@ -438,7 +438,6 @@ const CONFIG_PANES = Object.freeze({
       "securityPrivacyStatus",
       "securityPrivacyWarnings",
       "etpStatus",
-      "ipprotection",
       "cookiesAndSiteData",
       "history",
       "nonTechnicalPrivacy",
@@ -462,16 +461,7 @@ const CONFIG_PANES = Object.freeze({
   sync: {
     l10nId: "account-sync-section",
     iconSrc: "chrome://browser/skin/fxa/avatar-empty.svg",
-    groupIds: [
-      "defaultBrowserSync",
-      "accountDisabled",
-      "account",
-      "sync",
-      "importBrowserData",
-      "profiles",
-      "backup",
-      "referrals",
-    ],
+    groupIds: ["defaultBrowserSync", "importBrowserData", "profiles", "backup"],
     module: "chrome://browser/content/preferences/config/account-sync.mjs",
     replaces: "sync",
   },
@@ -480,7 +470,11 @@ const CONFIG_PANES = Object.freeze({
     iconSrc: "chrome://browser/skin/preferences/mozilla-16.svg",
     groupIds: ["moreFromMozillaPromo", "moreFromMozillaProducts"],
     module: "chrome://browser/content/preferences/config/moreFromMozilla.mjs",
-    visible: () => NimbusFeatures.moreFromMozilla.getVariable("enabled"),
+    visible: () =>
+      Services.prefs.getBoolPref(
+        "browser.preferences.moreFromMozilla",
+        false
+      ) && NimbusFeatures.moreFromMozilla.getVariable("enabled"),
     replaces: "moreFromMozilla",
   },
   tabsBrowsing: {

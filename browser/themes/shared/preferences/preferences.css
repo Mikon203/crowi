@@ -1192,6 +1192,8 @@ setting-group[groupid="aiFeatures"] {
   }
 
   > img {
+    width: 64px;
+    height: 64px;
     position: fixed;
     position-anchor: --ai-controls-description;
     inset-block-end: anchor(end);
