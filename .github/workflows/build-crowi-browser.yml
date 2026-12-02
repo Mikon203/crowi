@@ -45,7 +45,13 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            latest="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' | grep -E '^0[.][0-9]+-alpha
+            latest="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' | awk '/^0[.][0-9]+-alpha/ { print }' | sort -V | tail -n 1 || true)"
+            if [[ -n "$latest" ]]; then
+              minor="$(printf '%s\n' "$latest" | cut -d. -f2 | cut -d- -f1)"
+              TAG="0.$((minor + 1))-alpha"
+            else
+              TAG="0.1-alpha"
+            fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
 
