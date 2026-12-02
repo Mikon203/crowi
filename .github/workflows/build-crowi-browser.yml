@@ -33,6 +33,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       publish: ${{ steps.tag.outputs.publish }}
+      android_signing_ready: ${{ steps.tag.outputs.android_signing_ready }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +42,10 @@ jobs:
         id: tag
         env:
           GH_TOKEN: ${{ github.token }}
+          CROWI_ANDROID_KEYSTORE_BASE64: ${{ secrets.CROWI_ANDROID_KEYSTORE_BASE64 }}
+          CROWI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CROWI_ANDROID_KEYSTORE_PASSWORD }}
+          CROWI_ANDROID_KEY_ALIAS: ${{ secrets.CROWI_ANDROID_KEY_ALIAS }}
+          CROWI_ANDROID_KEY_PASSWORD: ${{ secrets.CROWI_ANDROID_KEY_PASSWORD }}
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
@@ -55,6 +60,11 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
+          if [[ -n "$CROWI_ANDROID_KEYSTORE_BASE64" && -n "$CROWI_ANDROID_KEYSTORE_PASSWORD" && -n "$CROWI_ANDROID_KEY_ALIAS" && -n "$CROWI_ANDROID_KEY_PASSWORD" ]]; then
+            echo "android_signing_ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "android_signing_ready=false" >> "$GITHUB_OUTPUT"
+          fi
 
   linux-build:
     name: Build Linux artifact
@@ -477,10 +487,65 @@ jobs:
             crowi-flatpak-repo-*.tar.gz
           retention-days: 14
 
+  android-build:
+    name: Build signed Crowi Android APK
+    needs: [prepare-release]
+    if: needs.prepare-release.outputs.publish == 'true' && needs.prepare-release.outputs.android_signing_ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      MOZ_NOSPAM: 1
+      CI: true
+      CROWI_ANDROID_VERSION: ${{ needs.prepare-release.outputs.tag }}
+      CROWI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CROWI_ANDROID_KEYSTORE_PASSWORD }}
+      CROWI_ANDROID_KEY_ALIAS: ${{ secrets.CROWI_ANDROID_KEY_ALIAS }}
+      CROWI_ANDROID_KEY_PASSWORD: ${{ secrets.CROWI_ANDROID_KEY_PASSWORD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.CROWI_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          KEYSTORE="$RUNNER_TEMP/crowi-release.keystore"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          test -s "$KEYSTORE"
+          echo "CROWI_ANDROID_KEYSTORE_FILE=$KEYSTORE" >> "$GITHUB_ENV"
+      - name: Bootstrap Android build environment
+        run: ./mach --no-interactive bootstrap --application-choice="GeckoView/Firefox for Android"
+      - name: Build release APK
+        run: |
+          ./mach build
+          ./mach gradle fenix:assembleRelease
+      - name: Collect and verify APK
+        env:
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          mkdir -p dist-out
+          APK="$(find obj-* -type f -path '*/fenix/app/outputs/apk/release/*.apk' -name '*arm64-v8a*.apk' -print -quit)"
+          if [[ -z "$APK" ]]; then
+            APK="$(find obj-* -type f -path '*/fenix/app/outputs/apk/release/*.apk' -name '*universal*.apk' -print -quit)"
+          fi
+          test -n "$APK" || { echo "No arm64 or universal release APK was produced"; find obj-* -path '*/fenix/app/outputs/apk/release/*' -type f; exit 1; }
+          test -s "$APK"
+          if command -v apksigner >/dev/null 2>&1; then apksigner verify --verbose "$APK"; fi
+          cp "$APK" "dist-out/crowi-browser-$TAG-android.apk"
+          ls -lh dist-out
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crowi-browser-android
+          path: dist-out/*.apk
+          retention-days: 14
+
   release:
     name: Publish release
-    needs: [prepare-release, linux-build, windows-build, installer-windows, linux-packages]
-    if: needs.prepare-release.outputs.publish == 'true'
+    needs: [prepare-release, linux-build, windows-build, installer-windows, linux-packages, android-build]
+    if: always() && needs.prepare-release.outputs.publish == 'true' && needs.linux-build.result == 'success' && needs.windows-build.result == 'success' && needs.installer-windows.result == 'success' && needs.linux-packages.result == 'success' && (needs.android-build.result == 'success' || needs.android-build.result == 'skipped')
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout commit for release tag
@@ -502,6 +567,9 @@ jobs:
           mv *.tar.xz "crowi-browser-$TAG-linux-x86_64.tar.xz"
           mv *.zip "crowi-browser-$TAG-win64.zip"
           mv crowi-browser-*-setup.exe "crowi-browser-$TAG-windows-setup.exe"
+          if compgen -G '*.apk' > /dev/null; then
+            mv crowi-browser-*-android.apk "crowi-browser-$TAG-android.apk"
+          fi
           sha256sum * > SHA256SUMS
           ls -lh
 
