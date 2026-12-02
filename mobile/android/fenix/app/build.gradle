@@ -6,20 +6,6 @@ import org.mozilla.conventions.WriteRuntimeDependencies
 
 import static org.mozilla.conventions.BuildConfigKt.getBuildId
 
-def crowiReleaseSigning = [
-    storeFile: System.getenv("CROWI_ANDROID_KEYSTORE_FILE"),
-    storePassword: System.getenv("CROWI_ANDROID_KEYSTORE_PASSWORD"),
-    keyAlias: System.getenv("CROWI_ANDROID_KEY_ALIAS"),
-    keyPassword: System.getenv("CROWI_ANDROID_KEY_PASSWORD"),
-]
-def crowiReleaseSigningReady = crowiReleaseSigning.values().every { it != null && !it.isEmpty() }
-def crowiAndroidVersionName = (System.getenv("CROWI_ANDROID_VERSION") ?: "").replaceFirst(/^v/, "")
-def crowiVersionParts = crowiAndroidVersionName.tokenize(".-")
-def crowiAndroidVersionCode = crowiVersionParts.size() >= 2 && crowiVersionParts[0].isInteger() && crowiVersionParts[1].isInteger() ?
-        Integer.parseInt(crowiVersionParts[0]) * 1000000 + Integer.parseInt(crowiVersionParts[1]) * 10000 +
-                (crowiVersionParts.size() > 2 && crowiVersionParts[2].isInteger() ? Integer.parseInt(crowiVersionParts[2]) * 100 : 0) :
-        null
-
 plugins {
     id 'com.android.application'
     id 'org.mozilla.conventions.zip-test-reports'
@@ -35,6 +21,20 @@ plugins {
     alias(libs.plugins.ksp)
     alias(libs.plugins.protobuf.plugin)
 }
+
+def crowiReleaseSigning = [
+    storeFile: System.getenv("CROWI_ANDROID_KEYSTORE_FILE"),
+    storePassword: System.getenv("CROWI_ANDROID_KEYSTORE_PASSWORD"),
+    keyAlias: System.getenv("CROWI_ANDROID_KEY_ALIAS"),
+    keyPassword: System.getenv("CROWI_ANDROID_KEY_PASSWORD"),
+]
+def crowiReleaseSigningReady = crowiReleaseSigning.values().every { it != null && !it.isEmpty() }
+def crowiAndroidVersionName = (System.getenv("CROWI_ANDROID_VERSION") ?: "").replaceFirst(/^v/, "")
+def crowiVersionParts = crowiAndroidVersionName.tokenize(".-")
+def crowiAndroidVersionCode = crowiVersionParts.size() >= 2 && crowiVersionParts[0].isInteger() && crowiVersionParts[1].isInteger() ?
+        Integer.parseInt(crowiVersionParts[0]) * 1000000 + Integer.parseInt(crowiVersionParts[1]) * 10000 +
+                (crowiVersionParts.size() > 2 && crowiVersionParts[2].isInteger() ? Integer.parseInt(crowiVersionParts[2]) * 100 : 0) :
+        null
 
 // The OSS-licenses plugin is only needed for shipping builds, so skip it during
 // `mach lint` (which always passes `-Pandroid-lint`) to avoid unnecessary overhead.
