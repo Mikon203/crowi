@@ -249,7 +249,8 @@ jobs:
 
       - name: Verify bundled extensions
         run: |
-          pkg=$(ls obj-crowi-win/dist/*.zip | head -n 1)
+          pkg="$(find obj-crowi-win/dist -maxdepth 1 -type f -name '*win64.zip' -print -quit)"
+          test -n "$pkg" || { echo "Windows browser ZIP was not produced"; find obj-crowi-win/dist -maxdepth 1 -type f; exit 1; }
           unzip -Z1 "$pkg" | grep -E 'distribution/extensions/.+\.xpi$' | tee bundled.txt
           test "$(wc -l < bundled.txt)" -ge 3
 
@@ -502,6 +503,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare-release.outputs.tag }}
+          name: Crowi Browser ${{ needs.prepare-release.outputs.tag }}
           files: release-files/*
           generate_release_notes: true
           prerelease: ${{ contains(needs.prepare-release.outputs.tag, 'alpha') || contains(needs.prepare-release.outputs.tag, 'beta') || contains(needs.prepare-release.outputs.tag, 'rc') }}
