@@ -648,14 +648,3 @@ jobs:
           commit_email: ${{ secrets.AUR_EMAIL || 'noreply@github.com' }}
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
           commit_message: "Update to ${{ needs.prepare-release.outputs.tag }}"
- | sort -V | tail -n 1 || true)"
-            if [[ -n "$latest" ]]; then
-              minor="${latest#0.}"
-              minor="${minor%-alpha}"
-              TAG="0.$((minor + 1))-alpha"
-            else
-              TAG="0.1-alpha"
-            fi
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "publish=true" >> "$GITHUB_OUTPUT"
