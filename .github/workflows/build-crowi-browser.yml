@@ -52,6 +52,7 @@ jobs:
             else
               TAG="0.1-alpha"
             fi
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
 
