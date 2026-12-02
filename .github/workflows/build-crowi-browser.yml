@@ -482,6 +482,11 @@ jobs:
     if: needs.prepare-release.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout commit for release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
@@ -498,11 +503,6 @@ jobs:
           mv crowi-browser-*-setup.exe "crowi-browser-$TAG-windows-setup.exe"
           sha256sum * > SHA256SUMS
           ls -lh
-
-      - name: Checkout commit for release tag
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
 
       - name: Create release tag after successful builds
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
