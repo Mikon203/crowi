@@ -503,7 +503,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare-release.outputs.tag }}
-          name: Crowi Browser ${{ needs.prepare-release.outputs.tag }}
+          name: Release ${{ needs.prepare-release.outputs.tag }}
           files: release-files/*
           generate_release_notes: true
           prerelease: ${{ contains(needs.prepare-release.outputs.tag, 'alpha') || contains(needs.prepare-release.outputs.tag, 'beta') || contains(needs.prepare-release.outputs.tag, 'rc') }}
