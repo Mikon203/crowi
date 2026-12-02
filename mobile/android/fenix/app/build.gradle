@@ -6,6 +6,20 @@ import org.mozilla.conventions.WriteRuntimeDependencies
 
 import static org.mozilla.conventions.BuildConfigKt.getBuildId
 
+def crowiReleaseSigning = [
+    storeFile: System.getenv("CROWI_ANDROID_KEYSTORE_FILE"),
+    storePassword: System.getenv("CROWI_ANDROID_KEYSTORE_PASSWORD"),
+    keyAlias: System.getenv("CROWI_ANDROID_KEY_ALIAS"),
+    keyPassword: System.getenv("CROWI_ANDROID_KEY_PASSWORD"),
+]
+def crowiReleaseSigningReady = crowiReleaseSigning.values().every { it != null && !it.isEmpty() }
+def crowiAndroidVersionName = (System.getenv("CROWI_ANDROID_VERSION") ?: "").replaceFirst(/^v/, "")
+def crowiVersionParts = crowiAndroidVersionName.tokenize(".-")
+def crowiAndroidVersionCode = crowiVersionParts.size() >= 2 && crowiVersionParts[0].isInteger() && crowiVersionParts[1].isInteger() ?
+        Integer.parseInt(crowiVersionParts[0]) * 1000000 + Integer.parseInt(crowiVersionParts[1]) * 10000 +
+                (crowiVersionParts.size() > 2 && crowiVersionParts[2].isInteger() ? Integer.parseInt(crowiVersionParts[2]) * 100 : 0) :
+        null
+
 plugins {
     id 'com.android.application'
     id 'org.mozilla.conventions.zip-test-reports'
@@ -47,12 +61,13 @@ android {
             arg("room.schemaLocation", "$projectDir/schemas".toString())
         }
 
-        applicationId "org.mozilla"
+        applicationId "com.crowi.browser"
         minSdk config.minSdkVersion
         targetSdk config.targetSdkVersion
         versionCode 1
         versionName Config.generateDebugVersionName()
         vectorDrawables.useSupportLibrary = true
+        resValue "string", "app_name", "Crowi"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments clearPackageData: 'true'
         testInstrumentationRunnerArguments "detect-leaks": 'true'
@@ -67,7 +82,7 @@ android {
         // This should be the base URL used to call the AMO API.
         buildConfigField "String", "AMO_SERVER_URL", "\"https://services.addons.mozilla.org\""
 
-        def deepLinkSchemeValue = "fenix-dev"
+        def deepLinkSchemeValue = "crowi-dev"
         buildConfigField "String", "DEEP_LINK_SCHEME", "\"$deepLinkSchemeValue\""
 
         manifestPlaceholders = [
@@ -106,18 +121,29 @@ android {
         }
     }
 
+    signingConfigs {
+        if (crowiReleaseSigningReady) {
+            crowiRelease {
+                storeFile file(crowiReleaseSigning.storeFile)
+                storePassword crowiReleaseSigning.storePassword
+                keyAlias crowiReleaseSigning.keyAlias
+                keyPassword crowiReleaseSigning.keyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             shrinkResources = false
             minifyEnabled = false
-            applicationIdSuffix ".fenix.debug"
+            applicationIdSuffix ".debug"
             resValue "bool", "IS_DEBUG", "true"
             pseudoLocalesEnabled = true
         }
         nightly releaseTemplate >> {
-            applicationIdSuffix ".fenix"
+            applicationIdSuffix ".nightly"
             buildConfigField "boolean", "USE_RELEASE_VERSIONING", "true"
-            def deepLinkSchemeValue = "fenix-nightly"
+            def deepLinkSchemeValue = "crowi-nightly"
             buildConfigField "String", "DEEP_LINK_SCHEME", "\"$deepLinkSchemeValue\""
             manifestPlaceholders.putAll([
                     "deepLinkScheme": deepLinkSchemeValue
@@ -125,8 +151,8 @@ android {
         }
         beta releaseTemplate >> {
             buildConfigField "boolean", "USE_RELEASE_VERSIONING", "true"
-            applicationIdSuffix ".firefox_beta"
-            def deepLinkSchemeValue = "fenix-beta"
+            applicationIdSuffix ".beta"
+            def deepLinkSchemeValue = "crowi-beta"
             buildConfigField "String", "DEEP_LINK_SCHEME", "\"$deepLinkSchemeValue\""
             manifestPlaceholders.putAll([
                     // This release type is meant to replace Firefox (Beta channel) and therefore needs to inherit
@@ -136,14 +162,13 @@ android {
                     // fatal consequences. For example see:
                     //  - https://issuetracker.google.com/issues/36924841
                     //  - https://issuetracker.google.com/issues/36905922
-                    "sharedUserId": "org.mozilla.firefox.sharedID",
                     "deepLinkScheme": deepLinkSchemeValue,
             ])
         }
         release releaseTemplate >> {
+            signingConfig = crowiReleaseSigningReady ? signingConfigs.crowiRelease : null
             buildConfigField "boolean", "USE_RELEASE_VERSIONING", "true"
-            applicationIdSuffix ".firefox"
-            def deepLinkSchemeValue = "fenix"
+            def deepLinkSchemeValue = "crowi"
             buildConfigField "String", "DEEP_LINK_SCHEME", "\"$deepLinkSchemeValue\""
             manifestPlaceholders.putAll([
                     // This release type is meant to replace Firefox (Release channel) and therefore needs to inherit
@@ -153,7 +178,6 @@ android {
                     // fatal consequences. For example see:
                     //  - https://issuetracker.google.com/issues/36924841
                     //  - https://issuetracker.google.com/issues/36905922
-                    "sharedUserId": "org.mozilla.firefox.sharedID",
                     "deepLinkScheme": deepLinkSchemeValue,
             ])
         }
@@ -304,16 +328,18 @@ androidComponents {
             // The Google Play Store does not allow multiple APKs for the same app that all have the
             // same version code. Therefore we need to have different version codes for our ARM and x86
             // builds.
-            def versionName = buildType == 'nightly' ?
-                    "${Config.nightlyVersionName(project)}" :
-                    "${Config.releaseVersionName(project)}"
+            def versionName = buildType == 'release' && crowiAndroidVersionName ?
+                    crowiAndroidVersionName :
+                    (buildType == 'nightly' ? "${Config.nightlyVersionName(project)}" : "${Config.releaseVersionName(project)}")
             project.logger.debug("versionName override: $versionName")
 
             variant.outputs.each { output ->
                 // We use the same version code generator, that we inherited from Fennec, across all channels - even on
                 // channels that never shipped a Fennec build.
                 def abi = output.filters.find { it.filterType == FilterConfiguration.FilterType.ABI }?.identifier ?: "universal"
-                def versionCodeOverride = Config.generateFennecVersionCode(abi)
+                def abiCode = ["armeabi-v7a": 1, "arm64-v8a": 2, "x86_64": 3, "universal": 0][abi] ?: 0
+                def versionCodeOverride = buildType == 'release' && crowiAndroidVersionCode != null ?
+                        crowiAndroidVersionCode + abiCode : Config.generateFennecVersionCode(abi)
                 project.logger.debug("versionCode for $abi = $versionCodeOverride")
                 output.versionName.set(versionName)
                 output.versionCode.set(versionCodeOverride)
